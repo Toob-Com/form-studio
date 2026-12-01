@@ -69,9 +69,6 @@ npm run build          # สร้างตัวติดตั้ง Windows (
    proxy_read_timeout 300s;
    proxy_send_timeout 300s;
    ```
-4. **ฟอนต์ภาษาไทยสำหรับซับไตเติลบน Linux (รันครั้งเดียวทาง SSH)**:
-   ```bash
-   sudo apt update && sudo apt install -y fonts-thai-tlwg fonts-noto-core fontconfig && fc-cache -fv
-   ```
-   *(หรือวางไฟล์ฟอนต์ `.ttf` ในโฟลเดอร์ `fonts/` ภายในโปรเจกต์ ระบบจะโหลดผ่าน `fontsdir` อัตโนมัติ)*
+4. **ฟอนต์ภาษาไทยสำหรับซับไตเติลและ Outro บน Linux (ไม่ต้องใช้ SSH)**:
+   - โปรเจกต์แนบฟอนต์ไทยถาวร (`fonts/Sarabun-Regular.ttf` และ `fonts/Sarabun-Bold.ttf`, SIL OFL 1.1) มาให้ใน Repo แล้ว และระบบสร้าง `fonts.conf` อัตโนมัติพร้อมส่ง `fontsdir` เข้า FFmpeg จึงใช้งานภาษาไทยบน Plesk ได้ทันทีโดยไม่ต้อง SSH ไปติดตั้งฟอนต์เพิ่ม!
 

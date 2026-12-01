@@ -9,6 +9,7 @@ import {
   buildAtempoChain,
   buildAudioFadeFilter,
   buildFfmpegArgs,
+  buildFfmpegSpawnEnv,
   buildVideoFadeFilter,
   escapeFilterPath,
   extractMergedAudioBase64,
@@ -19,6 +20,8 @@ import {
   renderPreviewSnapshot,
   renderProjectVideo,
   resolveOutputDimensions,
+  resolveSubtitleFontName,
+  resolveSubtitleFontsDir,
 } from '../electron/videoEngine';
 
 function execBin(bin: string, args: string[]): Promise<void> {
@@ -428,6 +431,20 @@ describe('videoEngine unit helpers', () => {
     expect(fc).toContain('afade=t=in:st=0:d=1.200:curve=qsin,afade=t=out:st=5.600:d=2.400:curve=qsin');
     // Crucial audio engineering check: loudnorm MUST come BEFORE bgm afade=t=out
     expect(fc.indexOf('loudnorm=I=-14')).toBeLessThan(fc.indexOf('afade=t=out:st=5.600'));
+    // Bundled Thai fontsdir must be passed so Linux servers without SSH render Thai cleanly
+    expect(fc).toContain(':fontsdir=');
+  });
+
+  it('resolves bundled Sarabun Thai font directory and generates self-contained fontconfig XML', async () => {
+    const fontsDir = resolveSubtitleFontsDir();
+    expect(fontsDir).not.toBeNull();
+    expect(resolveSubtitleFontName()).toBe('Sarabun');
+
+    const env = buildFfmpegSpawnEnv();
+    expect(env.FONTCONFIG_FILE).toBeTruthy();
+    const confXml = await fs.readFile(env.FONTCONFIG_FILE!, 'utf8');
+    expect(confXml).toContain('<family>Sarabun</family>');
+    expect(confXml).toContain('binding="strong"');
   });
 });
 

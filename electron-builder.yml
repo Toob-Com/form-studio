@@ -6,8 +6,10 @@ directories:
 files:
   - dist/**
   - dist-electron/**
+  - fonts/**
   - package.json
 asarUnpack:
+  - fonts/**
   - node_modules/ffmpeg-static/**
   - node_modules/ffprobe-static/**
 win:

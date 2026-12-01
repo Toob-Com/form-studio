@@ -106,10 +106,11 @@ function extractRotation(stream: Record<string, unknown>): number {
 
 function runProcess(
   executable: string,
-  args: string[]
+  args: string[],
+  env?: NodeJS.ProcessEnv
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { windowsHide: true });
+    const child = spawn(executable, args, { windowsHide: true, env: env ?? process.env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {
@@ -280,29 +281,125 @@ export function escapeFilterPath(filePath: string): string {
   return posix.replace(/([\\:'\[\],;])/g, '\\$1');
 }
 
-function resolveSubtitleFontName(): string {
-  const envFont = process.env.SUBTITLE_FONT_NAME?.trim();
-  if (envFont) return envFont;
-  return process.platform === 'win32' ? 'Tahoma' : 'Noto Sans Thai';
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function resolveSubtitleFontsDirClause(): string {
+export function resolveSubtitleFontsDir(): string | null {
+  const fixAsar = (p: string): string =>
+    p.includes('app.asar') && !p.includes('app.asar.unpacked')
+      ? p.replace('app.asar', 'app.asar.unpacked')
+      : p;
+
   const candidates = [
     process.env.SUBTITLE_FONTS_DIR,
     path.resolve(__dirname, '..', '..', 'fonts'),
+    path.resolve(__dirname, '..', 'fonts'),
     path.resolve(process.cwd(), 'fonts'),
-  ].filter((p): p is string => Boolean(p));
+  ]
+    .filter((p): p is string => Boolean(p))
+    .map(fixAsar);
 
   for (const dir of candidates) {
     try {
       if (fsSync.existsSync(dir) && fsSync.statSync(dir).isDirectory()) {
-        return `:fontsdir='${escapeFilterPath(dir)}'`;
+        const entries = fsSync.readdirSync(dir);
+        if (entries.some((f) => /\.(ttf|otf)$/i.test(f))) {
+          return dir;
+        }
       }
     } catch {
       // ignore
     }
   }
-  return '';
+  return null;
+}
+
+export function resolveSubtitleFontName(): string {
+  const envFont = process.env.SUBTITLE_FONT_NAME?.trim();
+  if (envFont) return envFont;
+  const fontsDir = resolveSubtitleFontsDir();
+  if (fontsDir) {
+    try {
+      const files = fsSync.readdirSync(fontsDir);
+      if (files.some((f) => /^sarabun/i.test(f))) {
+        return 'Sarabun';
+      }
+      if (files.some((f) => /^notosansthai/i.test(f))) {
+        return 'Noto Sans Thai';
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return process.platform === 'win32' ? 'Tahoma' : 'Noto Sans Thai';
+}
+
+function resolveSubtitleFontsDirClause(): string {
+  const dir = resolveSubtitleFontsDir();
+  return dir ? `:fontsdir='${escapeFilterPath(dir)}'` : '';
+}
+
+let cachedFontconfigPath: string | null = null;
+
+/**
+ * Generates a self-contained Fontconfig XML pointing directly at the bundled Thai TTF fonts/
+ * directory with a writable temp cache dir. Ensures Thai subtitles & Outro cards render on
+ * locked-down Linux servers (e.g., Plesk without SSH / without system Thai fonts installed).
+ */
+export function buildFfmpegSpawnEnv(): NodeJS.ProcessEnv {
+  const fontsDir = resolveSubtitleFontsDir();
+  if (!fontsDir) return process.env;
+
+  try {
+    const fcDir = path.join(os.tmpdir(), 'form-studio-fontconfig');
+    const cacheDir = path.join(fcDir, 'cache');
+    const confPath = path.join(fcDir, 'fonts.conf');
+
+    if (cachedFontconfigPath !== confPath || !fsSync.existsSync(confPath)) {
+      fsSync.mkdirSync(cacheDir, { recursive: true });
+      const posixFontsDir = path.resolve(fontsDir).replace(/\\/g, '/');
+      const posixCacheDir = path.resolve(cacheDir).replace(/\\/g, '/');
+      const preferredFont = resolveSubtitleFontName();
+      const xml = [
+        '<?xml version="1.0"?>',
+        '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">',
+        '<fontconfig>',
+        `  <dir>${escapeXml(posixFontsDir)}</dir>`,
+        '  <dir>/usr/share/fonts</dir>',
+        '  <dir>/usr/local/share/fonts</dir>',
+        `  <cachedir>${escapeXml(posixCacheDir)}</cachedir>`,
+        '  <alias binding="strong">',
+        '    <family>Noto Sans Thai</family>',
+        `    <prefer><family>${escapeXml(preferredFont)}</family></prefer>`,
+        '  </alias>',
+        '  <alias binding="strong">',
+        '    <family>Tahoma</family>',
+        `    <prefer><family>${escapeXml(preferredFont)}</family></prefer>`,
+        '  </alias>',
+        '  <alias binding="strong">',
+        '    <family>sans-serif</family>',
+        `    <prefer><family>${escapeXml(preferredFont)}</family></prefer>`,
+        '  </alias>',
+        '</fontconfig>',
+        '',
+      ].join('\n');
+      fsSync.writeFileSync(confPath, xml, 'utf8');
+      cachedFontconfigPath = confPath;
+    }
+
+    return {
+      ...process.env,
+      FONTCONFIG_FILE: confPath,
+      FONTCONFIG_PATH: fcDir,
+    };
+  } catch {
+    return process.env;
+  }
 }
 
 function formatSrtTimestamp(totalSeconds: number): string {
@@ -940,7 +1037,10 @@ export async function renderProjectVideo(
     );
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(ffmpegPath, args, { windowsHide: true });
+      const child = spawn(ffmpegPath, args, {
+        windowsHide: true,
+        env: buildFfmpegSpawnEnv(),
+      });
       let stderrTail = '';
       let cancelled = false;
 
@@ -1310,7 +1410,7 @@ export async function renderPreviewSnapshot(
         outJpg
       );
 
-      const res = await runProcess(ffmpegPath, args);
+      const res = await runProcess(ffmpegPath, args, buildFfmpegSpawnEnv());
       if (res.code !== 0) {
         throw new Error(`ไม่สามารถสร้างภาพตัวอย่าง Outro FFmpeg ได้: ${res.stderr.slice(-400)}`);
       }
@@ -1407,7 +1507,7 @@ export async function renderPreviewSnapshot(
       outJpg
     );
 
-    const res = await runProcess(ffmpegPath, args);
+    const res = await runProcess(ffmpegPath, args, buildFfmpegSpawnEnv());
     if (res.code !== 0) {
       throw new Error(`ไม่สามารถสร้างภาพตัวอย่าง FFmpeg ได้: ${res.stderr.slice(-400)}`);
     }
