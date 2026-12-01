@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import type { ImageOverlay, SubtitleCue } from '../../shared/types';
 import { TRANSITION_THAI } from '../../shared/labels';
+import { OUTRO_PRESETS } from '../../shared/outroUtils';
 import { analyzeSubtitleCue } from '../../shared/subtitleUtils';
 import {
   computeTimelineSegments,
@@ -59,6 +60,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     resolution,
     subtitleFontSize,
     bgm,
+    outro,
+    outroTiming,
     importFiles,
     insertAssetAt,
     updateClip,
@@ -542,6 +545,14 @@ export const Timeline: React.FC<TimelineProps> = ({
           >
             + โลโก้
           </button>
+          <button
+            type="button"
+            className={`nle-tool-btn ${outro.enabled ? 'is-active-outro' : ''}`}
+            title="ตั้งค่าการ์ดปิดท้าย / End Credit และ Fade-in/out"
+            onClick={() => setActiveInspectorTab('outro')}
+          >
+            🎬 {outro.enabled ? 'ปิดท้าย ✓' : '+ ปิดท้าย'}
+          </button>
           <input
             ref={overlayInputRef}
             type="file"
@@ -839,6 +850,48 @@ export const Timeline: React.FC<TimelineProps> = ({
                   })
                 )}
 
+                {outroTiming.enabled && (
+                  <>
+                    <button
+                      type="button"
+                      className={`nle-transition-pill ${outro.transitionIn === 'cut' ? 'is-cut' : 'is-custom'}`}
+                      style={{
+                        insetInlineStart: `${Math.round(outroTiming.outroStartSec * pxPerSec)}px`,
+                      }}
+                      title={`รอยต่อเข้า Outro: ${TRANSITION_THAI[outro.transitionIn]}${outroTiming.transitionSec > 0 ? ` (${outroTiming.transitionSec.toFixed(1)}s)` : ''} — คลิกเพื่อปรับในแท็บปิดท้าย`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsPlaying(false);
+                        setPlayheadSec(Number((outroTiming.outroStartSec + 0.05).toFixed(2)));
+                        setActiveInspectorTab('outro');
+                      }}
+                    >
+                      {outro.transitionIn === 'cut' ? '|' : '⇄'}
+                    </button>
+                    <button
+                      type="button"
+                      className="nle-outro-block"
+                      style={{
+                        insetInlineStart: `${Math.round(outroTiming.outroStartSec * pxPerSec)}px`,
+                        inlineSize: `${Math.max(72, Math.round(outroTiming.outroDurationSec * pxPerSec - 2))}px`,
+                      }}
+                      title={`การ์ดปิดท้าย: ${OUTRO_PRESETS[outro.template]?.label ?? outro.template} (${outroTiming.outroDurationSec.toFixed(1)}s) — คลิกเพื่อแก้ไข`}
+                      onClick={() => {
+                        setIsPlaying(false);
+                        setPlayheadSec(Number((outroTiming.outroStartSec + 0.25).toFixed(2)));
+                        setActiveInspectorTab('outro');
+                      }}
+                    >
+                      <span className="nle-clip-title">
+                        🎬 {OUTRO_PRESETS[outro.template]?.label ?? 'ปิดท้าย'}
+                      </span>
+                      <span className="nle-clip-sub">
+                        {outroTiming.outroDurationSec.toFixed(1)}s • End Credit
+                      </span>
+                    </button>
+                  </>
+                )}
+
                 {dropLane === 'v1' && dropInsertIdx !== null && (
                   <div
                     className="nle-drop-indicator"
@@ -904,23 +957,47 @@ export const Timeline: React.FC<TimelineProps> = ({
                 onDragLeave={() => setDropLane((curr) => (curr === 'a1' ? null : curr))}
                 onDrop={(e) => void handleA1Drop(e)}
               >
-                {bgm ? (
-                  <button
-                    type="button"
-                    className="nle-bgm-block"
-                    style={{
-                      insetInlineStart: '0px',
-                      inlineSize: `${Math.max(140, totalDurationSec * pxPerSec)}px`,
-                    }}
-                    onClick={() => setActiveInspectorTab('music')}
-                  >
-                    <span>
-                      ♪ {bgm.name} • เริ่ม {formatRulerSec(bgm.startSec ?? 0)} •{' '}
-                      {Math.round(bgm.volume * 100)}%
-                      {bgm.duckSpeech ? ' • Auto-Duck' : ''}
-                    </span>
-                  </button>
-                ) : (
+                {bgm ? (() => {
+                  const bgmWidthPx = Math.max(140, totalDurationSec * pxPerSec);
+                  const fadeInSec = bgm.fadeInSec ?? 1.0;
+                  const fadeOutSec = bgm.fadeOutSec ?? 2.0;
+                  const fadeInPx = Math.min(bgmWidthPx * 0.45, Math.round(fadeInSec * pxPerSec));
+                  const fadeOutPx = Math.min(bgmWidthPx * 0.45, Math.round(fadeOutSec * pxPerSec));
+                  return (
+                    <button
+                      type="button"
+                      className="nle-bgm-block"
+                      style={{
+                        insetInlineStart: '0px',
+                        inlineSize: `${bgmWidthPx}px`,
+                      }}
+                      title={`คลิกเพื่อปรับเพลง BGM • Fade-in ${fadeInSec.toFixed(1)}s / Fade-out ${fadeOutSec.toFixed(1)}s`}
+                      onClick={() => setActiveInspectorTab('music')}
+                    >
+                      {fadeInPx >= 4 && (
+                        <span
+                          className="nle-bgm-fade-ramp is-in"
+                          style={{ inlineSize: `${fadeInPx}px` }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {fadeOutPx >= 4 && (
+                        <span
+                          className="nle-bgm-fade-ramp is-out"
+                          style={{ inlineSize: `${fadeOutPx}px` }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="nle-bgm-label">
+                        ♪ {bgm.name} • เริ่ม {formatRulerSec(bgm.startSec ?? 0)} •{' '}
+                        {Math.round(bgm.volume * 100)}%
+                        {fadeInSec > 0 ? ` • ↗${fadeInSec.toFixed(1)}s` : ''}
+                        {fadeOutSec > 0 ? ` • ↘${fadeOutSec.toFixed(1)}s` : ''}
+                        {bgm.duckSpeech ? ' • Auto-Duck' : ''}
+                      </span>
+                    </button>
+                  );
+                })() : (
                   <div className="nle-lane-empty">
                     <button
                       type="button"

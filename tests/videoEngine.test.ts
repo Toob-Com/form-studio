@@ -4,9 +4,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExportRequest, ImageOverlay, TimelineClip } from '../shared/types';
+import { createDefaultOutro } from '../shared/outroUtils';
 import {
   buildAtempoChain,
+  buildAudioFadeFilter,
   buildFfmpegArgs,
+  buildVideoFadeFilter,
   escapeFilterPath,
   extractMergedAudioBase64,
   generateSrtContent,
@@ -350,6 +353,82 @@ describe('videoEngine unit helpers', () => {
     expect(fc).toContain('[vx1][v2]concat=n=2:v=1:a=0,settb=AVTB[vx2]');
     expect(fc).toContain('xfade=transition=wipeleft:duration=0.600:offset=10.900');
   });
+
+  it('applies loudnorm BEFORE afade (qsin) and wires video fade + Outro xfade + apad audio extension', () => {
+    expect(buildAudioFadeFilter(10, 1.5, 2.5)).toBe(
+      'afade=t=in:st=0:d=1.500:curve=qsin,afade=t=out:st=7.500:d=2.500:curve=qsin'
+    );
+    expect(buildVideoFadeFilter(10, 0.5, 1.0)).toBe('fade=t=in:st=0:d=0.500,fade=t=out:st=9.000:d=1.000');
+
+    const clip: TimelineClip = {
+      id: 'c-outro',
+      assetId: 'a0',
+      path: 'D:\\media\\main.mp4',
+      name: 'main.mp4',
+      kind: 'video',
+      sourceDurationSec: 10,
+      trimStartSec: 0,
+      durationSec: 5,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: true,
+      mediaUrl: 'ttm-media://asset/0',
+    };
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [clip],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: {
+          path: 'D:\\media\\bgm.mp3',
+          name: 'bgm.mp3',
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 1.2,
+          fadeOutSec: 2.4,
+        },
+        fades: {
+          videoFadeInSec: 0.4,
+          videoFadeOutSec: 0.8,
+          clipAudioFadeInSec: 0.3,
+          clipAudioFadeOutSec: 0.9,
+        },
+        outro: {
+          ...createDefaultOutro('brand-clinic'),
+          enabled: true,
+          durationSec: 3.5,
+          transitionIn: 'fade',
+          transitionDurationSec: 0.5,
+          logoPath: 'D:\\media\\clinic-logo.png',
+        },
+        outputPath: 'D:\\media\\final_outro.mp4',
+      },
+      null,
+      'C:\\temp\\outro.ass'
+    );
+
+    // 5.0s clip + 3.5s outro - 0.5s xfade = 8.0s
+    expect(built.totalDurationSec).toBeCloseTo(8.0, 2);
+    const fc = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(fc).toContain('[vmain][voutro]xfade=transition=fade:duration=0.500:offset=4.500');
+    expect(fc).toContain("subtitles='C\\:/temp/outro.ass'");
+    expect(fc).toContain('fade=t=in:st=0:d=0.400,fade=t=out:st=7.200:d=0.800');
+    expect(fc).toContain('apad,atrim=duration=8.000');
+    expect(fc).toContain('afade=t=in:st=0:d=1.200:curve=qsin,afade=t=out:st=5.600:d=2.400:curve=qsin');
+    // Crucial audio engineering check: loudnorm MUST come BEFORE bgm afade=t=out
+    expect(fc.indexOf('loudnorm=I=-14')).toBeLessThan(fc.indexOf('afade=t=out:st=5.600'));
+  });
 });
 
 describe('videoEngine real FFmpeg integration', () => {
@@ -618,8 +697,86 @@ describe('videoEngine real FFmpeg integration', () => {
       expect(mergedAudio).not.toBeNull();
       expect(mergedAudio!.totalDurationSec).toBeCloseTo(1.7, 1);
       expect(mergedAudio!.base64Mp3.length).toBeGreaterThan(200);
+
+      // Test real FFmpeg export with BGM Fade-in/out + Master Video Fade + CapCut-style Clinic Brand Outro + Logo
+      const outroOut = path.join(tmpDir, 'outro_brand_fade.mp4');
+      const clinicOutro = {
+        ...createDefaultOutro('brand-clinic'),
+        enabled: true,
+        durationSec: 2.5,
+        transitionIn: 'fade' as const,
+        transitionDurationSec: 0.4,
+        logoPath: logoIn,
+        logoName: 'brand_logo.png',
+      };
+      const outroResult = await renderProjectVideo({
+        clips: [{ ...clips[0], durationSec: 1.8 }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: {
+          path: bgmPath,
+          name: 'bgm_tone.mp3',
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 0.8,
+          fadeOutSec: 1.5,
+        },
+        fades: {
+          videoFadeInSec: 0.3,
+          videoFadeOutSec: 0.5,
+          clipAudioFadeInSec: 0.2,
+          clipAudioFadeOutSec: 0.5,
+        },
+        outro: clinicOutro,
+        outputPath: outroOut,
+      });
+
+      // 1.8s clip + 2.5s outro - 0.4s xfade = 3.9s
+      expect(outroResult.durationSec).toBeCloseTo(3.9, 1);
+      const probedOutro = await probeMediaFile(outroOut);
+      expect(probedOutro.width).toBe(720);
+      expect(probedOutro.height).toBe(1280);
+      expect(probedOutro.hasAudio).toBe(true);
+      expect(probedOutro.durationSec).toBeGreaterThan(3.4);
+      expect(probedOutro.durationSec).toBeLessThan(4.4);
+
+      // Test Rolling Credits + blur-last-frame Outro snapshot & real FFmpeg render
+      const rollingOutro = {
+        ...createDefaultOutro('rolling-credits'),
+        enabled: true,
+        backgroundStyle: 'blur-last-frame' as const,
+        durationSec: 2.5,
+        transitionIn: 'fadeblack' as const,
+        transitionDurationSec: 0.4,
+      };
+      const outroSnap = await renderPreviewSnapshot({
+        clips: [{ ...clips[0], durationSec: 1.8 }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        outro: rollingOutro,
+        timeSec: 2.6, // inside the rolling credits outro
+      });
+      expect(outroSnap.width).toBe(720);
+      expect(outroSnap.height).toBe(1280);
+      expect(outroSnap.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
-  }, 30000);
+  }, 45000);
 });

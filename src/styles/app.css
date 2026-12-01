@@ -2185,6 +2185,289 @@
     text-overflow: ellipsis;
   }
 
+  /* ===== CapCut-Style Outro / End Credit & Audio/Video Fade UI ===== */
+  .outro-enable-toggle {
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .outro-template-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .outro-template-card {
+    display: grid;
+    gap: 3px;
+    padding: 8px 9px;
+    text-align: left;
+    align-content: start;
+    justify-items: start;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .outro-template-card strong {
+    font-size: 0.78rem;
+    line-height: 1.25;
+  }
+
+  .outro-template-card span {
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+
+  .outro-template-card.is-active {
+    border-color: var(--brand);
+    background-color: color-mix(in srgb, var(--brand) 14%, var(--bg-panel));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand) 30%, transparent);
+  }
+
+  .outro-bg-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .outro-bg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    font-size: 0.73rem;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    cursor: pointer;
+  }
+
+  .outro-bg-chip.is-active {
+    border-color: var(--brand);
+    background-color: color-mix(in srgb, var(--brand) 16%, var(--bg-panel));
+  }
+
+  .outro-bg-swatch {
+    inline-size: 13px;
+    block-size: 13px;
+    border-radius: 50%;
+    border: 1.5px solid #e2e8f0;
+    flex: 0 0 auto;
+  }
+
+  .outro-logo-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .outro-logo-thumb {
+    inline-size: 40px;
+    block-size: 40px;
+    object-fit: contain;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.06);
+    flex: 0 0 auto;
+  }
+
+  .outro-logo-meta {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    display: grid;
+    gap: 3px;
+  }
+
+  .outro-bgm-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.75rem;
+  }
+
+  /* Live Preview Outro & Fade Curtain */
+  .preview-outro-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .preview-outro-blur-bg {
+    position: absolute;
+    inset: -12%;
+    inline-size: 124%;
+    block-size: 124%;
+    object-fit: cover;
+    filter: blur(18px) brightness(0.55) saturate(0.75);
+  }
+
+  .preview-outro-blur-scrim {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at center, rgba(6, 10, 14, 0.25), rgba(4, 6, 10, 0.65));
+  }
+
+  .preview-outro-card {
+    position: relative;
+    z-index: 2;
+    inline-size: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 0.45em;
+    color: #ffffff;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  }
+
+  .preview-outro-logo {
+    max-block-size: 22%;
+    height: auto;
+    object-fit: contain;
+    margin-block-end: 0.35em;
+    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.45));
+  }
+
+  .preview-outro-headline {
+    font-weight: 800;
+    line-height: 1.22;
+    letter-spacing: 0.01em;
+    word-break: break-word;
+  }
+
+  .preview-outro-subtitle {
+    color: rgba(235, 244, 242, 0.92);
+    line-height: 1.4;
+    max-inline-size: 92%;
+  }
+
+  .preview-outro-badge {
+    margin-block-start: 0.3em;
+    padding: 0.35em 0.95em;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+    background-color: rgba(15, 23, 42, 0.52);
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .preview-outro-contact {
+    margin-block-start: 0.55em;
+    color: rgba(203, 213, 225, 0.88);
+    line-height: 1.35;
+  }
+
+  .preview-outro-rolling {
+    position: relative;
+    z-index: 2;
+    inline-size: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.25em;
+    will-change: transform;
+  }
+
+  .preview-credit-head {
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    line-height: 1.35;
+  }
+
+  .preview-credit-line {
+    font-weight: 500;
+    line-height: 1.45;
+  }
+
+  .preview-fade-curtain {
+    position: absolute;
+    inset: 0;
+    z-index: 16;
+    background-color: #000000;
+    pointer-events: none;
+  }
+
+  /* Timeline Outro Block & BGM Fade Ramps */
+  .nle-tool-btn.is-active-outro {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: #10b981;
+    color: #a7f3d0;
+  }
+
+  .nle-outro-block {
+    position: absolute;
+    inset-block: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    padding-block: 3px;
+    padding-inline: 10px;
+    border-radius: 5px;
+    background: linear-gradient(135deg, #134e4a 0%, #0f293a 100%);
+    border: 1.5px solid #2dd4bf;
+    color: #ecfeff;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  .nle-outro-block:hover {
+    border-color: #5eead4;
+    filter: brightness(1.08);
+  }
+
+  .nle-bgm-block {
+    overflow: hidden;
+  }
+
+  .nle-bgm-fade-ramp {
+    position: absolute;
+    inset-block: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .nle-bgm-fade-ramp.is-in {
+    inset-inline-start: 0;
+    background: rgba(0, 0, 0, 0.42);
+    clip-path: polygon(0 0, 100% 0, 0 100%);
+  }
+
+  .nle-bgm-fade-ramp.is-out {
+    inset-inline-end: 0;
+    background: rgba(0, 0, 0, 0.42);
+    clip-path: polygon(0 0, 100% 0, 100% 100%);
+  }
+
+  .nle-bgm-label {
+    position: relative;
+    z-index: 2;
+  }
+
   /* ===== Narrow Viewport Responsive Fallback ===== */
   @media (max-width: 980px) {
     .nle-shell {

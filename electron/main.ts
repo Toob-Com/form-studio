@@ -338,8 +338,36 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
       }
     }
 
+    let resolvedOutro = data.outro ?? null;
+    if (resolvedOutro?.logoPath) {
+      const logoResolved = path.resolve(resolvedOutro.logoPath);
+      try {
+        await fs.access(logoResolved);
+        registerAllowedPath(logoResolved);
+        resolvedOutro = {
+          ...resolvedOutro,
+          logoPath: logoResolved,
+          logoMediaUrl: buildMediaUrl(logoResolved),
+        };
+      } catch {
+        missingFiles.push(resolvedOutro.logoName || resolvedOutro.logoPath || 'โลโก้ปิดท้าย');
+        resolvedOutro = {
+          ...resolvedOutro,
+          logoPath: undefined,
+          logoName: undefined,
+          logoMediaUrl: undefined,
+        };
+      }
+    }
+
     return {
-      data: { ...data, clips: validClips, bgm: resolvedBgm, overlays: validOverlays },
+      data: {
+        ...data,
+        clips: validClips,
+        bgm: resolvedBgm,
+        overlays: validOverlays,
+        outro: resolvedOutro,
+      },
       assets,
       missingFiles,
     };

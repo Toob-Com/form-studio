@@ -1,4 +1,116 @@
-import type { TimelineClip, TransitionType } from './types';
+import type { OutroOptions, TimelineClip, TransitionType } from './types';
+
+export interface OutroTiming {
+  enabled: boolean;
+  clipsDurationSec: number;
+  outroStartSec: number;
+  outroEndSec: number;
+  outroDurationSec: number;
+  transitionSec: number;
+  finalTotalDurationSec: number;
+}
+
+export function computeOutroTiming(
+  clipsDurationSec: number,
+  outro: OutroOptions | null | undefined
+): OutroTiming {
+  const safeClips = Math.max(0, Number(clipsDurationSec.toFixed(3)));
+  if (!outro?.enabled || safeClips <= 0) {
+    return {
+      enabled: false,
+      clipsDurationSec: safeClips,
+      outroStartSec: safeClips,
+      outroEndSec: safeClips,
+      outroDurationSec: 0,
+      transitionSec: 0,
+      finalTotalDurationSec: safeClips,
+    };
+  }
+
+  const outroDur = Math.max(1.5, Math.min(12, Number(outro.durationSec) || 3.5));
+  const maxSafeTrans = Math.min(1.5, safeClips * 0.4, outroDur * 0.4);
+  const transSec =
+    outro.transitionIn === 'cut'
+      ? 0
+      : Math.max(0, Math.min(maxSafeTrans, Number(outro.transitionDurationSec) || 0));
+
+  const outroStartSec = Number(Math.max(0, safeClips - transSec).toFixed(3));
+  const outroEndSec = Number((outroStartSec + outroDur).toFixed(3));
+
+  return {
+    enabled: true,
+    clipsDurationSec: safeClips,
+    outroStartSec,
+    outroEndSec,
+    outroDurationSec: Number(outroDur.toFixed(3)),
+    transitionSec: Number(transSec.toFixed(3)),
+    finalTotalDurationSec: outroEndSec,
+  };
+}
+
+/**
+ * Computes a smooth quarter-sine audio fade envelope gain (0..1) matching FFmpeg afade curve=qsin.
+ */
+export function computeAudioEnvelopeGain(
+  timeSec: number,
+  totalDurationSec: number,
+  fadeInSec: number,
+  fadeOutSec: number
+): number {
+  if (totalDurationSec <= 0) return 1;
+  const t = Math.max(0, Math.min(totalDurationSec, timeSec));
+  let fin = Math.max(0, Number.isFinite(fadeInSec) ? fadeInSec : 0);
+  let fout = Math.max(0, Number.isFinite(fadeOutSec) ? fadeOutSec : 0);
+
+  if (fin + fout > totalDurationSec && fin + fout > 0) {
+    const ratio = totalDurationSec / (fin + fout);
+    fin *= ratio;
+    fout *= ratio;
+  }
+
+  let gain = 1;
+  if (fin > 0.01 && t < fin) {
+    const p = Math.max(0, Math.min(1, t / fin));
+    gain *= Math.sin((p * Math.PI) / 2);
+  }
+  const fadeOutStart = totalDurationSec - fout;
+  if (fout > 0.01 && t > fadeOutStart) {
+    const p = Math.max(0, Math.min(1, (totalDurationSec - t) / fout));
+    gain *= Math.sin((p * Math.PI) / 2);
+  }
+  return Math.max(0, Math.min(1, gain));
+}
+
+/**
+ * Computes video fade-from-black / fade-to-black visibility factor (0 = black, 1 = full video).
+ */
+export function computeVideoFadeVisibility(
+  timeSec: number,
+  totalDurationSec: number,
+  fadeInSec: number,
+  fadeOutSec: number
+): number {
+  if (totalDurationSec <= 0) return 1;
+  const t = Math.max(0, Math.min(totalDurationSec, timeSec));
+  let fin = Math.max(0, Number.isFinite(fadeInSec) ? fadeInSec : 0);
+  let fout = Math.max(0, Number.isFinite(fadeOutSec) ? fadeOutSec : 0);
+
+  if (fin + fout > totalDurationSec && fin + fout > 0) {
+    const ratio = totalDurationSec / (fin + fout);
+    fin *= ratio;
+    fout *= ratio;
+  }
+
+  let vis = 1;
+  if (fin > 0.01 && t < fin) {
+    vis = Math.min(vis, Math.max(0, t / fin));
+  }
+  const fadeOutStart = totalDurationSec - fout;
+  if (fout > 0.01 && t > fadeOutStart) {
+    vis = Math.min(vis, Math.max(0, (totalDurationSec - t) / fout));
+  }
+  return Math.max(0, Math.min(1, vis));
+}
 
 export interface TimelineSegment {
   index: number;

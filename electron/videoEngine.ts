@@ -25,6 +25,12 @@ import {
   getTargetDimensions,
 } from '../shared/subtitleUtils';
 import {
+  generateOutroAssContent,
+  getOutroLayoutPlan,
+  OUTRO_BG_THEMES,
+} from '../shared/outroUtils';
+import {
+  computeOutroTiming,
   computeTimelineSegments,
   getEffectiveClipSpeed,
   resolveTimelinePosition,
@@ -338,12 +344,63 @@ function getEncodeFlags(preset: EncodePreset): string[] {
 
 export function estimateTotalDurationSec(request: ExportRequest): number {
   if (request.clips.length === 0) return 0;
-  return computeTimelineSegments(
+  const clipsDur = computeTimelineSegments(
     request.clips,
     request.transition,
     request.transitionDurationSec,
     request.globalSpeed ?? 1
   ).totalDurationSec;
+  return computeOutroTiming(clipsDur, request.outro).finalTotalDurationSec;
+}
+
+export function buildAudioFadeFilter(
+  totalDurationSec: number,
+  fadeInSec: number,
+  fadeOutSec: number
+): string {
+  if (totalDurationSec <= 0.1) return '';
+  let fin = Math.max(0, Number.isFinite(fadeInSec) ? fadeInSec : 0);
+  let fout = Math.max(0, Number.isFinite(fadeOutSec) ? fadeOutSec : 0);
+  const maxSum = totalDurationSec * 0.92;
+  if (fin + fout > maxSum && fin + fout > 0) {
+    const ratio = maxSum / (fin + fout);
+    fin *= ratio;
+    fout *= ratio;
+  }
+  const parts: string[] = [];
+  if (fin >= 0.05) {
+    parts.push(`afade=t=in:st=0:d=${fin.toFixed(3)}:curve=qsin`);
+  }
+  if (fout >= 0.05) {
+    const st = Math.max(0, totalDurationSec - fout);
+    parts.push(`afade=t=out:st=${st.toFixed(3)}:d=${fout.toFixed(3)}:curve=qsin`);
+  }
+  return parts.join(',');
+}
+
+export function buildVideoFadeFilter(
+  totalDurationSec: number,
+  fadeInSec: number,
+  fadeOutSec: number
+): string {
+  if (totalDurationSec <= 0.1) return '';
+  let fin = Math.max(0, Number.isFinite(fadeInSec) ? fadeInSec : 0);
+  let fout = Math.max(0, Number.isFinite(fadeOutSec) ? fadeOutSec : 0);
+  const maxSum = totalDurationSec * 0.9;
+  if (fin + fout > maxSum && fin + fout > 0) {
+    const ratio = maxSum / (fin + fout);
+    fin *= ratio;
+    fout *= ratio;
+  }
+  const parts: string[] = [];
+  if (fin >= 0.05) {
+    parts.push(`fade=t=in:st=0:d=${fin.toFixed(3)}`);
+  }
+  if (fout >= 0.05) {
+    const st = Math.max(0, totalDurationSec - fout);
+    parts.push(`fade=t=out:st=${st.toFixed(3)}:d=${fout.toFixed(3)}`);
+  }
+  return parts.join(',');
 }
 
 function buildFitFilterSteps(
@@ -453,13 +510,15 @@ function buildOverlayFilterSteps(
 
 export function buildFfmpegArgs(
   request: ExportRequest,
-  srtFilePath: string | null
+  srtFilePath: string | null,
+  outroAssFilePath: string | null = null
 ): { args: string[]; totalDurationSec: number; width: number; height: number } {
   if (request.clips.length === 0) {
     throw new Error('ไม่มีคลิปในไทม์ไลน์สำหรับการส่งออก');
   }
 
   const activeOverlays = (request.overlays ?? []).filter((ov) => ov.enabled && Boolean(ov.path));
+  const outro = request.outro?.enabled ? request.outro : null;
 
   const outResolved = path.resolve(request.outputPath);
   for (const clip of request.clips) {
@@ -472,12 +531,25 @@ export function buildFfmpegArgs(
       throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์ภาพซ้อนต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
     }
   }
+  if (outro?.logoPath && path.resolve(outro.logoPath) === outResolved) {
+    throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์โลโก้ปิดท้ายต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
+  }
 
   const { width, height } = resolveOutputDimensions(request.aspect, request.resolution);
   const fps = Math.min(60, Math.max(15, request.fps || 30));
   const clipsHaveAudio = request.clips.some((c) => c.hasAudio && !c.muted);
   const hasBgm = Boolean(request.bgm?.path);
   const hasOutputAudio = clipsHaveAudio || hasBgm;
+
+  const globalSpeed = request.globalSpeed ?? 1;
+  const { segments, totalDurationSec: clipsDurationSec } = computeTimelineSegments(
+    request.clips,
+    request.transition,
+    request.transitionDurationSec,
+    globalSpeed
+  );
+  const outroTiming = computeOutroTiming(clipsDurationSec, outro);
+  const finalTotalDurationSec = outroTiming.finalTotalDurationSec;
 
   const args: string[] = ['-hide_banner', '-y'];
 
@@ -492,7 +564,7 @@ export function buildFfmpegArgs(
     }
   }
 
-  // Optional BGM input at index N
+  // Optional BGM input
   let nextInputIdx = request.clips.length;
   const bgmIndex = nextInputIdx;
   const bgmStartSec = Math.max(0, Number(request.bgm?.startSec ?? 0) || 0);
@@ -514,14 +586,46 @@ export function buildFfmpegArgs(
     nextInputIdx += 1;
   }
 
+  // Optional Outro blurred last-frame input
+  let outroBlurIndex: number | null = null;
+  const lastClip = request.clips[request.clips.length - 1];
+  if (outro && outro.backgroundStyle === 'blur-last-frame' && lastClip) {
+    if (lastClip.kind === 'image') {
+      args.push(
+        '-loop',
+        '1',
+        '-t',
+        outroTiming.outroDurationSec.toFixed(3),
+        '-i',
+        path.resolve(lastClip.path)
+      );
+    } else {
+      const safeSeek = Math.max(
+        0,
+        lastClip.trimStartSec + Math.max(0, lastClip.durationSec - 0.35)
+      );
+      args.push('-ss', safeSeek.toFixed(3), '-i', path.resolve(lastClip.path));
+    }
+    outroBlurIndex = nextInputIdx;
+    nextInputIdx += 1;
+  }
+
+  // Optional Outro logo image input
+  let outroLogoIndex: number | null = null;
+  if (outro?.logoPath) {
+    args.push(
+      '-loop',
+      '1',
+      '-t',
+      outroTiming.outroDurationSec.toFixed(3),
+      '-i',
+      path.resolve(outro.logoPath)
+    );
+    outroLogoIndex = nextInputIdx;
+    nextInputIdx += 1;
+  }
+
   const filters: string[] = [];
-  const globalSpeed = request.globalSpeed ?? 1;
-  const { segments, totalDurationSec } = computeTimelineSegments(
-    request.clips,
-    request.transition,
-    request.transitionDurationSec,
-    globalSpeed
-  );
 
   // Normalize every clip into uniform WxH, fps, SAR, yuv420p, speed, volume, and stereo 48kHz audio (if needed)
   request.clips.forEach((clip, idx) => {
@@ -618,58 +722,140 @@ export function buildFfmpegArgs(
   }
 
   // Optional Thai subtitle burn-in (.ass with PlayResX/PlayResY and Thai word wrapping)
+  const fontsDirClause = resolveSubtitleFontsDirClause();
   if (request.burnSubtitles && srtFilePath) {
     const escapedSub = escapeFilterPath(srtFilePath);
-    const fontsDirClause = resolveSubtitleFontsDirClause();
     if (srtFilePath.toLowerCase().endsWith('.ass')) {
-      filters.push(`[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause},format=yuv420p[vout]`);
+      filters.push(
+        `[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause},fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vmain]`
+      );
     } else {
       const fontSize = Math.max(14, Math.min(72, request.subtitleFontSize || 24));
       const marginV = request.aspect === '9:16' ? 140 : 48;
       const fontName = resolveSubtitleFontName();
       const style = `FontName=${fontName},FontSize=${fontSize},MarginV=${marginV},Outline=2,Shadow=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000`;
       filters.push(
-        `[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause}:force_style='${style}',format=yuv420p[vout]`
+        `[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause}:force_style='${style}',fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vmain]`
       );
     }
   } else {
-    filters.push(`[${preSubLabel}]format=yuv420p[vout]`);
+    filters.push(`[${preSubLabel}]fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vmain]`);
   }
 
-  // Optional BGM mixing / ducking
+  // Optional CapCut-style Outro / End Credit segment appended to end of main video
+  let joinedVideoLabel = 'vmain';
+  if (outro && outroTiming.enabled) {
+    const outroDur = outroTiming.outroDurationSec;
+    const theme = OUTRO_BG_THEMES[outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
+
+    if (outroBlurIndex !== null && lastClip) {
+      if (lastClip.kind === 'image') {
+        filters.push(
+          `[${outroBlurIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},boxblur=24:2,eq=brightness=-0.28:saturation=0.75,format=yuv420p,setsar=1,settb=AVTB[voutro_bg]`
+        );
+      } else {
+        filters.push(
+          `[${outroBlurIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},tpad=stop_mode=clone:stop_duration=${(outroDur + 1).toFixed(3)},trim=duration=${outroDur.toFixed(3)},setpts=PTS-STARTPTS,boxblur=24:2,eq=brightness=-0.28:saturation=0.75,format=yuv420p,setsar=1,settb=AVTB[voutro_bg]`
+        );
+      }
+    } else {
+      filters.push(
+        `color=c=${theme.ffmpegColor}:s=${width}x${height}:r=${fps}:d=${outroDur.toFixed(3)},vignette=angle=PI/4,format=yuv420p,setsar=1,settb=AVTB[voutro_bg]`
+      );
+    }
+
+    let outroPreText = 'voutro_bg';
+    if (outroLogoIndex !== null) {
+      const layout = getOutroLayoutPlan(request.aspect, request.resolution, true);
+      const logoW = Math.max(
+        48,
+        Math.round(width * Math.max(0.12, Math.min(0.45, outro.logoScale ?? 0.24)))
+      );
+      const logoMaxH = Math.max(48, Math.round(height * 0.2));
+      const logoFadeOutStart = Math.max(0.1, outroDur - 0.45);
+      filters.push(
+        `[${outroLogoIndex}:v]scale=${logoW}:${logoMaxH}:force_original_aspect_ratio=decrease,format=rgba,fade=t=in:st=0.05:d=0.45:alpha=1,fade=t=out:st=${logoFadeOutStart.toFixed(3)}:d=0.45:alpha=1[voutro_logo]`,
+        `[voutro_bg][voutro_logo]overlay=x=(W-w)/2:y=round(H*${layout.logoCenterYRatio.toFixed(3)}-h/2):shortest=1[voutro_with_logo]`
+      );
+      outroPreText = 'voutro_with_logo';
+    }
+
+    if (outroAssFilePath) {
+      const escapedOutroAss = escapeFilterPath(outroAssFilePath);
+      filters.push(
+        `[${outroPreText}]subtitles='${escapedOutroAss}'${fontsDirClause},fps=${fps},format=yuv420p,setsar=1,settb=AVTB[voutro]`
+      );
+    } else {
+      filters.push(`[${outroPreText}]fps=${fps},format=yuv420p,setsar=1,settb=AVTB[voutro]`);
+    }
+
+    if (outroTiming.transitionSec > 0 && outro.transitionIn !== 'cut') {
+      filters.push(
+        `[vmain][voutro]xfade=transition=${outro.transitionIn}:duration=${outroTiming.transitionSec.toFixed(3)}:offset=${outroTiming.outroStartSec.toFixed(3)},settb=AVTB[vjoined]`
+      );
+    } else {
+      filters.push('[vmain][voutro]concat=n=2:v=1:a=0,settb=AVTB[vjoined]');
+    }
+    joinedVideoLabel = 'vjoined';
+  }
+
+  // Optional Master Video Fade-In / Fade-Out
+  const vFadeFilter = buildVideoFadeFilter(
+    finalTotalDurationSec,
+    request.fades?.videoFadeInSec ?? 0,
+    request.fades?.videoFadeOutSec ?? 0
+  );
+  filters.push(
+    `[${joinedVideoLabel}]${vFadeFilter ? `${vFadeFilter},` : ''}format=yuv420p[vout]`
+  );
+
+  // Audio pipeline: normalize BEFORE applying afade so loudnorm never boosts the fading tail back up
+  const clipFadeFilter = buildAudioFadeFilter(
+    clipsDurationSec,
+    request.fades?.clipAudioFadeInSec ?? 0,
+    request.fades?.clipAudioFadeOutSec ?? 0
+  );
+  const padOutroAudio = outroTiming.enabled
+    ? `,apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS`
+    : '';
+
   if (request.bgm?.path) {
     const vol = Math.max(0.05, Math.min(1.0, request.bgm.volume ?? 0.35));
-    const fadeOutDur = Math.min(2.0, totalDurationSec * 0.25);
-    const fadeOutStart = Math.max(0, totalDurationSec - fadeOutDur);
+    const bgmFadeIn = request.bgm.fadeInSec ?? 1.0;
+    const bgmFadeOut = request.bgm.fadeOutSec ?? 2.0;
+    const bgmFadeFilter = buildAudioFadeFilter(finalTotalDurationSec, bgmFadeIn, bgmFadeOut);
     const loopStartTrim =
       request.bgm.loop && bgmStartSec > 0.01
         ? `atrim=start=${bgmStartSec.toFixed(3)},asetpts=PTS-STARTPTS,`
         : '';
-    const bgmChain =
+    const bgmBase =
       `[${bgmIndex}:a]aformat=sample_rates=48000:channel_layouts=stereo,` +
       `${loopStartTrim}` +
-      `volume=${vol.toFixed(2)},atrim=duration=${totalDurationSec.toFixed(3)},` +
-      `afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fadeOutDur.toFixed(3)}`;
+      `atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS,` +
+      `loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,volume=${vol.toFixed(2)}`;
 
     if (clipsHaveAudio) {
+      const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${padOutroAudio}`;
       if (request.bgm.duckSpeech) {
         filters.push(
-          '[abase]asplit=2[orig_sc][orig_mix]',
-          `${bgmChain}[bgm_pre]`,
-          '[bgm_pre][orig_sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[bgm_duck]',
-          '[orig_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]'
+          `${origPrep},asplit=2[orig_sc][orig_mix]`,
+          `${bgmBase}[bgm_pre]`,
+          `[bgm_pre][orig_sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[bgm_duck]`,
+          '[orig_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]'
         );
       } else {
         filters.push(
-          `${bgmChain}[bgm_pre]`,
-          '[abase][bgm_pre]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]'
+          `${origPrep}[orig_mix]`,
+          `${bgmBase}${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[bgm_ready]`,
+          '[orig_mix][bgm_ready]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]'
         );
       }
     } else {
-      filters.push(`${bgmChain},loudnorm=I=-14:TP=-1.5:LRA=11[aout]`);
+      filters.push(`${bgmBase}${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[aout]`);
     }
   } else if (clipsHaveAudio) {
-    filters.push('[abase]anull[aout]');
+    const clipOnlyChain = clipFadeFilter || 'anull';
+    filters.push(`[abase]${clipOnlyChain}${padOutroAudio}[aout]`);
   }
 
   args.push('-filter_complex', filters.join(';'), '-map', '[vout]');
@@ -684,7 +870,7 @@ export function buildFfmpegArgs(
   }
   args.push('-movflags', '+faststart', outResolved);
 
-  return { args, totalDurationSec, width, height };
+  return { args, totalDurationSec: finalTotalDurationSec, width, height };
 }
 
 function parseFfmpegTimeSeconds(stderrChunk: string): number | null {
@@ -707,8 +893,16 @@ export async function renderProjectVideo(
 
   let tempDir: string | null = null;
   let srtFilePath: string | null = null;
+  let outroAssFilePath: string | null = null;
 
   try {
+    const ensureTempDir = async (): Promise<string> => {
+      if (!tempDir) {
+        tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'thai-edit-ass-'));
+      }
+      return tempDir;
+    };
+
     if (request.burnSubtitles && request.subtitles.length > 0) {
       const hasContent = request.subtitles.some(
         (c) => c.text.trim().length > 0 && c.endSec > c.startSec
@@ -721,13 +915,29 @@ export async function renderProjectVideo(
           request.subtitleFontSize,
           resolveSubtitleFontName()
         );
-        tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'thai-edit-ass-'));
-        srtFilePath = path.join(tempDir, 'subtitles.ass');
+        const dir = await ensureTempDir();
+        srtFilePath = path.join(dir, 'subtitles.ass');
         await fs.writeFile(srtFilePath, assText, 'utf8');
       }
     }
 
-    const { args, totalDurationSec, width, height } = buildFfmpegArgs(request, srtFilePath);
+    if (request.outro?.enabled) {
+      const outroAssText = generateOutroAssContent(
+        request.outro,
+        request.aspect,
+        request.resolution,
+        resolveSubtitleFontName()
+      );
+      const dir = await ensureTempDir();
+      outroAssFilePath = path.join(dir, 'outro.ass');
+      await fs.writeFile(outroAssFilePath, outroAssText, 'utf8');
+    }
+
+    const { args, totalDurationSec, width, height } = buildFfmpegArgs(
+      request,
+      srtFilePath,
+      outroAssFilePath
+    );
 
     await new Promise<void>((resolve, reject) => {
       const child = spawn(ffmpegPath, args, { windowsHide: true });
@@ -999,16 +1209,13 @@ export async function renderPreviewSnapshot(
     throw new Error('ไม่มีคลิปในไทม์ไลน์');
   }
 
-  const { segments } = computeTimelineSegments(
+  const { segments, totalDurationSec: clipsDurationSec } = computeTimelineSegments(
     request.clips,
     request.transition,
     request.transitionDurationSec,
     request.globalSpeed ?? 1
   );
-  const pos = resolveTimelinePosition(segments, request.timeSec);
-  if (!pos) {
-    throw new Error('ไม่พบตำแหน่งเวลาที่เลือกบนไทม์ไลน์');
-  }
+  const outroTiming = computeOutroTiming(clipsDurationSec, request.outro);
 
   const previewTier: ResolutionTier =
     request.resolution === '4k' ? '1080p' : request.resolution;
@@ -1018,6 +1225,107 @@ export async function renderPreviewSnapshot(
   const outJpg = path.join(tempDir, 'snapshot.jpg');
 
   try {
+    // If playhead is inside the CapCut-style Outro segment, render the exact Outro frame via FFmpeg
+    if (outroTiming.enabled && request.outro && request.timeSec >= outroTiming.outroStartSec - 0.01) {
+      const localOutroSec = Math.max(
+        0.05,
+        Math.min(outroTiming.outroDurationSec - 0.05, request.timeSec - outroTiming.outroStartSec)
+      );
+      const outroAssPath = path.join(tempDir, 'snap_outro.ass');
+      await fs.writeFile(
+        outroAssPath,
+        generateOutroAssContent(
+          request.outro,
+          request.aspect,
+          previewTier,
+          resolveSubtitleFontName()
+        ),
+        'utf8'
+      );
+
+      const args: string[] = ['-hide_banner', '-y'];
+      const filters: string[] = [];
+      let nextIdx = 0;
+      const lastClip = request.clips[request.clips.length - 1];
+      const theme =
+        OUTRO_BG_THEMES[request.outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
+      const snapDur = Math.max(outroTiming.outroDurationSec, localOutroSec + 0.25);
+
+      if (request.outro.backgroundStyle === 'blur-last-frame' && lastClip) {
+        if (lastClip.kind === 'image') {
+          args.push('-loop', '1', '-t', snapDur.toFixed(3), '-i', path.resolve(lastClip.path));
+          filters.push(
+            `[${nextIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=25,boxblur=24:2,eq=brightness=-0.28:saturation=0.75,format=yuv420p,setsar=1[vbg]`
+          );
+        } else {
+          const safeSeek = Math.max(
+            0,
+            lastClip.trimStartSec + Math.max(0, lastClip.durationSec - 0.35)
+          );
+          args.push('-ss', safeSeek.toFixed(3), '-i', path.resolve(lastClip.path));
+          filters.push(
+            `[${nextIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=25,tpad=stop_mode=clone:stop_duration=${(snapDur + 1).toFixed(3)},trim=duration=${snapDur.toFixed(3)},setpts=PTS-STARTPTS,boxblur=24:2,eq=brightness=-0.28:saturation=0.75,format=yuv420p,setsar=1[vbg]`
+          );
+        }
+        nextIdx += 1;
+      } else {
+        filters.push(
+          `color=c=${theme.ffmpegColor}:s=${width}x${height}:r=25:d=${snapDur.toFixed(3)},vignette=angle=PI/4,format=yuv420p,setsar=1[vbg]`
+        );
+      }
+
+      let preText = 'vbg';
+      if (request.outro.logoPath) {
+        args.push('-loop', '1', '-t', snapDur.toFixed(3), '-i', path.resolve(request.outro.logoPath));
+        const layout = getOutroLayoutPlan(request.aspect, previewTier, true);
+        const logoW = Math.max(
+          48,
+          Math.round(width * Math.max(0.12, Math.min(0.45, request.outro.logoScale ?? 0.24)))
+        );
+        const logoMaxH = Math.max(48, Math.round(height * 0.2));
+        filters.push(
+          `[${nextIdx}:v]scale=${logoW}:${logoMaxH}:force_original_aspect_ratio=decrease,format=rgba[vlogo]`,
+          `[vbg][vlogo]overlay=x=(W-w)/2:y=round(H*${layout.logoCenterYRatio.toFixed(3)}-h/2):shortest=1[vwithlogo]`
+        );
+        preText = 'vwithlogo';
+        nextIdx += 1;
+      }
+
+      const fontsDirClause = resolveSubtitleFontsDirClause();
+      filters.push(
+        `[${preText}]subtitles='${escapeFilterPath(outroAssPath)}'${fontsDirClause},format=yuv420p[vout]`
+      );
+
+      args.push(
+        '-filter_complex',
+        filters.join(';'),
+        '-map',
+        '[vout]',
+        '-ss',
+        localOutroSec.toFixed(3),
+        '-frames:v',
+        '1',
+        '-q:v',
+        '3',
+        outJpg
+      );
+
+      const res = await runProcess(ffmpegPath, args);
+      if (res.code !== 0) {
+        throw new Error(`ไม่สามารถสร้างภาพตัวอย่าง Outro FFmpeg ได้: ${res.stderr.slice(-400)}`);
+      }
+      const buf = await fs.readFile(outJpg);
+      return {
+        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        width,
+        height,
+      };
+    }
+
+    const pos = resolveTimelinePosition(segments, request.timeSec);
+    if (!pos) {
+      throw new Error('ไม่พบตำแหน่งเวลาที่เลือกบนไทม์ไลน์');
+    }
     const activeClip = pos.activeSegment.clip;
     const args: string[] = ['-hide_banner', '-y'];
 

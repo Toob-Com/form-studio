@@ -5,6 +5,7 @@ import { AiAssistPanel } from './AiAssistPanel';
 import { ClipInspector } from './ClipInspector';
 import { ExportPanel } from './ExportPanel';
 import { MusicPanel } from './MusicPanel';
+import { OutroPanel } from './OutroPanel';
 import { OverlayInspector } from './OverlayInspector';
 import { SubtitleEditor } from './SubtitleEditor';
 
@@ -14,6 +15,7 @@ const TABS: Array<{ id: InspectorTabId; label: string }> = [
   { id: 'overlays', label: 'ภาพซ้อน' },
   { id: 'music', label: 'เพลง' },
   { id: 'subtitles', label: 'ซับไตเติล' },
+  { id: 'outro', label: 'ปิดท้าย/เฟด' },
   { id: 'export', label: 'ส่งออก' },
 ];
 
@@ -31,6 +33,7 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
     setActiveInspectorTab,
     overlays,
     bgm,
+    outro,
     subtitles,
     aspect,
     resolution,
@@ -119,6 +122,9 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
                 {tab.id === 'music' && bgm && (
                   <span className="nle-tab-music-dot" aria-label="มีเพลงประกอบ" />
                 )}
+                {tab.id === 'outro' && outro.enabled && (
+                  <span className="nle-tab-music-dot" aria-label="เปิดใช้ปิดท้าย/End Credit" />
+                )}
                 {tab.id === 'subtitles' && subtitleWarnCount > 0 && (
                   <span className="nle-tab-warn-badge" title={`พบคำเตือน ${subtitleWarnCount} จุด`}>
                     {subtitleWarnCount}
@@ -189,6 +195,16 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
         >
           <div className="nle-inspector-body">
             <SubtitleEditor />
+          </div>
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby="inspector-tab-outro"
+          hidden={activeInspectorTab !== 'outro'}
+        >
+          <div className="nle-inspector-body">
+            <OutroPanel />
           </div>
         </div>
 

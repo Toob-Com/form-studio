@@ -1,0 +1,517 @@
+import React, { useRef, useState } from 'react';
+import type { OutroBackgroundStyle, OutroTemplateId } from '../../shared/types';
+import { OUTRO_BG_THEMES, OUTRO_PRESETS } from '../../shared/outroUtils';
+import { useProject } from '../context/ProjectContext';
+
+const TEMPLATE_ORDER: Array<{ id: OutroTemplateId; icon: string }> = [
+  { id: 'brand-clinic', icon: '🏥' },
+  { id: 'social-cta', icon: '📱' },
+  { id: 'rolling-credits', icon: '🎬' },
+  { id: 'minimal-fade', icon: '🌙' },
+];
+
+const BG_ORDER: OutroBackgroundStyle[] = [
+  'clinic-emerald',
+  'dark-cinema',
+  'warm-gold',
+  'blur-last-frame',
+  'pure-black',
+];
+
+export const OutroPanel: React.FC = () => {
+  const {
+    isElectron,
+    hasBackend,
+    assets,
+    clips,
+    bgm,
+    setBgm,
+    fades,
+    updateFades,
+    outro,
+    updateOutro,
+    applyOutroTemplate,
+    pickOutroLogo,
+    setOutroLogoFromBrowserFile,
+    setOutroLogoFromAsset,
+    clearOutroLogo,
+    outroTiming,
+    totalDurationSec,
+    setPlayheadSec,
+    setIsPlaying,
+    setActiveInspectorTab,
+    setGlobalNotice,
+  } = useProject();
+
+  const [logoError, setLogoError] = useState('');
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  const imageAssets = assets.filter((a) => a.kind === 'image');
+
+  const handlePickLogo = async () => {
+    setLogoError('');
+    if (isElectron) {
+      try {
+        await pickOutroLogo();
+      } catch (err) {
+        setLogoError((err as Error).message);
+      }
+    } else {
+      logoInputRef.current?.click();
+    }
+  };
+
+  const handleLogoBrowserFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLogoError('');
+    try {
+      await setOutroLogoFromBrowserFile(file);
+    } catch (err) {
+      setLogoError((err as Error).message);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handlePreviewEnding = () => {
+    if (clips.length === 0) return;
+    const target = outroTiming.enabled
+      ? Math.max(0, Number((outroTiming.outroStartSec - 1.5).toFixed(2)))
+      : Math.max(0, Number((totalDurationSec - 4).toFixed(2)));
+    setPlayheadSec(target);
+    setIsPlaying(true);
+  };
+
+  const applyCapcutFadePreset = () => {
+    updateFades({
+      videoFadeInSec: 0.4,
+      videoFadeOutSec: 0.8,
+      clipAudioFadeInSec: 0.3,
+      clipAudioFadeOutSec: 1.0,
+    });
+    if (bgm) {
+      setBgm((prev) => (prev ? { ...prev, fadeInSec: 1.0, fadeOutSec: 2.5 } : prev));
+    }
+    setGlobalNotice('ตั้งค่า Fade-in / Fade-out นุ่มนวลสไตล์ CapCut เรียบร้อยแล้ว');
+  };
+
+  const resetAllFades = () => {
+    updateFades({
+      videoFadeInSec: 0,
+      videoFadeOutSec: 0,
+      clipAudioFadeInSec: 0,
+      clipAudioFadeOutSec: 0,
+    });
+    setGlobalNotice('ปิด Fade ภาพและเสียงคลิปต้นฉบับแล้ว');
+  };
+
+  return (
+    <div className="inspector-section">
+      {/* Section 1: CapCut-style End Credit / Outro */}
+      <div className="overlay-card">
+        <div className="panel-header">
+          <strong>🎬 ปิดท้าย & End Credit (สไตล์ CapCut)</strong>
+          <button
+            type="button"
+            className="btn-sm btn-primary"
+            disabled={clips.length === 0}
+            title="ข้ามไปเล่นพรีวิวช่วงก่อนปิดท้าย 1.5 วินาทีทันที"
+            onClick={handlePreviewEnding}
+          >
+            ▶ ดูช่วงปิดท้าย
+          </button>
+        </div>
+
+        <label className="checkbox-row outro-enable-toggle">
+          <input
+            type="checkbox"
+            checked={outro.enabled}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              updateOutro({ enabled: checked });
+              if (checked && clips.length > 0) {
+                setGlobalNotice(
+                  `เปิดใช้การ์ดปิดท้าย "${OUTRO_PRESETS[outro.template].label}" (+${outro.durationSec.toFixed(1)}s)`
+                );
+              }
+            }}
+          />
+          <span>
+            <strong>เปิดใช้การ์ดปิดท้าย / End Credit</strong>
+            {outro.enabled && outroTiming.enabled && (
+              <span className="muted-text">
+                {' '}
+                (เริ่มที่ {outroTiming.outroStartSec.toFixed(1)}s • ยาว {outroTiming.outroDurationSec.toFixed(1)}s)
+              </span>
+            )}
+          </span>
+        </label>
+
+        {/* 4 Template Cards */}
+        <div className="field-group">
+          <span className="field-label">เลือกเทมเพลตสำเร็จรูป (กดแล้วใช้งานทันที)</span>
+          <div className="outro-template-grid">
+            {TEMPLATE_ORDER.map(({ id, icon }) => {
+              const preset = OUTRO_PRESETS[id];
+              const isSelected = outro.enabled && outro.template === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`outro-template-card ${isSelected ? 'is-active' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => applyOutroTemplate(id)}
+                >
+                  <strong>
+                    {icon} {preset.label}
+                  </strong>
+                  <span className="muted-text">{preset.shortDesc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {outro.enabled && (
+          <>
+            {/* Background Theme */}
+            <div className="field-group">
+              <span className="field-label">สไตล์พื้นหลังปิดท้าย</span>
+              <div className="outro-bg-chips">
+                {BG_ORDER.map((bgId) => {
+                  const theme = OUTRO_BG_THEMES[bgId];
+                  const active = outro.backgroundStyle === bgId;
+                  return (
+                    <button
+                      key={bgId}
+                      type="button"
+                      className={`outro-bg-chip ${active ? 'is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => updateOutro({ backgroundStyle: bgId })}
+                    >
+                      <span
+                        className="outro-bg-swatch"
+                        style={{
+                          background: theme.cssBackground,
+                          borderColor: theme.accentHex,
+                        }}
+                        aria-hidden="true"
+                      />
+                      <span>{theme.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Duration & Transition */}
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="outro-dur-slider">ความยาวช่วงปิดท้าย</label>
+                <span className="overlay-val-pill">{outro.durationSec.toFixed(1)} วิ</span>
+              </div>
+              <input
+                id="outro-dur-slider"
+                type="range"
+                min={1.5}
+                max={10}
+                step={0.5}
+                value={outro.durationSec}
+                onChange={(e) => updateOutro({ durationSec: Number(e.target.value) })}
+              />
+            </div>
+
+            <div className="timeline-controls">
+              <div className="field-group">
+                <label htmlFor="outro-trans-select">รอยต่อเข้า Outro</label>
+                <select
+                  id="outro-trans-select"
+                  value={outro.transitionIn}
+                  onChange={(e) =>
+                    updateOutro({
+                      transitionIn: e.target.value as 'fade' | 'fadeblack' | 'cut',
+                    })
+                  }
+                >
+                  <option value="fade">ค่อยๆ ละลาย (Crossfade)</option>
+                  <option value="fadeblack">เฟดผ่านจอดำ (Fade Black)</option>
+                  <option value="cut">ตัดตรง (Cut)</option>
+                </select>
+              </div>
+              {outro.transitionIn !== 'cut' && (
+                <div className="field-group">
+                  <label htmlFor="outro-trans-dur">เวลารอยต่อ (วิ)</label>
+                  <input
+                    id="outro-trans-dur"
+                    type="number"
+                    min={0.2}
+                    max={1.5}
+                    step={0.1}
+                    value={outro.transitionDurationSec}
+                    onChange={(e) =>
+                      updateOutro({ transitionDurationSec: Number(e.target.value) || 0.5 })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Optional Logo (for card templates) */}
+            {outro.template !== 'rolling-credits' && (
+              <div className="field-group">
+                <div className="panel-header">
+                  <span className="field-label">โลโก้ปิดท้าย (ไม่บังคับ)</span>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={!hasBackend}
+                    onClick={() => void handlePickLogo()}
+                  >
+                    {outro.logoPath ? 'เปลี่ยนโลโก้' : '+ อัปโหลดโลโก้'}
+                  </button>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => void handleLogoBrowserFile(e)}
+                  />
+                </div>
+
+                {logoError && <div className="error-box">{logoError}</div>}
+
+                {outro.logoPath && (
+                  <div className="outro-logo-box">
+                    {outro.logoMediaUrl && (
+                      <img src={outro.logoMediaUrl} alt={outro.logoName || 'Logo'} className="outro-logo-thumb" />
+                    )}
+                    <div className="outro-logo-meta">
+                      <span className="overlay-card-name" title={outro.logoName}>
+                        {outro.logoName || 'โลโก้'}
+                      </span>
+                      <div className="overlay-slider-head">
+                        <label htmlFor="outro-logo-scale">ขนาดโลโก้</label>
+                        <span className="overlay-val-pill">
+                          {Math.round((outro.logoScale ?? 0.24) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id="outro-logo-scale"
+                        type="range"
+                        min={0.12}
+                        max={0.45}
+                        step={0.02}
+                        value={outro.logoScale ?? 0.24}
+                        onChange={(e) => updateOutro({ logoScale: Number(e.target.value) })}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-icon btn-danger"
+                      title="นำโลโก้ออก"
+                      onClick={clearOutroLogo}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+
+                {imageAssets.length > 0 && (
+                  <div className="overlay-quick-assets">
+                    <span className="muted-text">หรือเลือกจากรูปในคลังสื่อ:</span>
+                    <div className="overlay-quick-chips">
+                      {imageAssets.map((img) => (
+                        <button
+                          key={img.id}
+                          type="button"
+                          className="btn-sm"
+                          onClick={() => setOutroLogoFromAsset(img)}
+                        >
+                          🖼 {img.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Text fields */}
+            <div className="field-group">
+              <label htmlFor="outro-headline">
+                {outro.template === 'rolling-credits' ? 'ชื่อเรื่อง / หัวข้อนำเครดิต' : 'หัวข้อหลัก (Headline)'}
+              </label>
+              <input
+                id="outro-headline"
+                type="text"
+                placeholder="เช่น FORM TTM Clinic หรือ ขอบคุณที่รับชม"
+                value={outro.headline}
+                onChange={(e) => updateOutro({ headline: e.target.value })}
+              />
+            </div>
+
+            {outro.template === 'rolling-credits' ? (
+              <div className="field-group">
+                <label htmlFor="outro-credits-body">
+                  รายชื่อเครดิตเลื่อนขึ้น (เว้นบรรทัดว่างเพื่อแบ่งหัวข้อ)
+                </label>
+                <textarea
+                  id="outro-credits-body"
+                  rows={7}
+                  value={outro.creditsBody}
+                  onChange={(e) => updateOutro({ creditsBody: e.target.value })}
+                />
+              </div>
+            ) : (
+              <>
+                <div className="field-group">
+                  <label htmlFor="outro-subtitle">คำบรรยายรอง (Subtitle)</label>
+                  <input
+                    id="outro-subtitle"
+                    type="text"
+                    placeholder="เช่น คลินิกการแพทย์แผนไทย • ดูแลสมดุลร่างกาย"
+                    value={outro.subtitle}
+                    onChange={(e) => updateOutro({ subtitle: e.target.value })}
+                  />
+                </div>
+
+                {outro.template !== 'minimal-fade' && (
+                  <div className="field-group">
+                    <label htmlFor="outro-cta">ป้ายข้อความชวนติดตาม / จองคิว (CTA Badge)</label>
+                    <input
+                      id="outro-cta"
+                      type="text"
+                      placeholder="เช่น จองคิวตรวจออนไลน์ / กดติดตามไว้เลย!"
+                      value={outro.ctaBadge}
+                      onChange={(e) => updateOutro({ ctaBadge: e.target.value })}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="field-group">
+              <label htmlFor="outro-contact">ช่องทางติดต่อ / เว็บไซต์ / โซเชียล</label>
+              <input
+                id="outro-contact"
+                type="text"
+                placeholder="เช่น www.form-ttm.com  •  LINE @formttm"
+                value={outro.contactLine}
+                onChange={(e) => updateOutro({ contactLine: e.target.value })}
+              />
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Section 2: Master Video & Clip Audio Fade-in / Fade-out */}
+      <div className="overlay-card">
+        <div className="panel-header">
+          <strong>🌅 เฟดภาพและเสียงเปิด-ปิดคลิป (Fade-in / Out)</strong>
+        </div>
+
+        <div className="inline-row">
+          <button type="button" className="btn-sm btn-primary" onClick={applyCapcutFadePreset}>
+            ✨ เฟดนุ่มสไตล์ CapCut
+          </button>
+          <button type="button" className="btn-sm" onClick={resetAllFades}>
+            ปิดทั้งหมด (0s)
+          </button>
+        </div>
+
+        <div className="form-group">
+          <div className="overlay-slider-head">
+            <label htmlFor="fade-vid-in">ภาพค่อยๆ สว่างขึ้นตอนเริ่ม (Video Fade-in)</label>
+            <span className="overlay-val-pill">
+              {fades.videoFadeInSec > 0 ? `${fades.videoFadeInSec.toFixed(1)}s` : 'ปิด'}
+            </span>
+          </div>
+          <input
+            id="fade-vid-in"
+            type="range"
+            min={0}
+            max={3}
+            step={0.1}
+            value={fades.videoFadeInSec}
+            onChange={(e) => updateFades({ videoFadeInSec: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="form-group">
+          <div className="overlay-slider-head">
+            <label htmlFor="fade-vid-out">ภาพค่อยๆ มืดลงตอนจบ (Video Fade-out)</label>
+            <span className="overlay-val-pill">
+              {fades.videoFadeOutSec > 0 ? `${fades.videoFadeOutSec.toFixed(1)}s` : 'ปิด'}
+            </span>
+          </div>
+          <input
+            id="fade-vid-out"
+            type="range"
+            min={0}
+            max={4}
+            step={0.1}
+            value={fades.videoFadeOutSec}
+            onChange={(e) => updateFades({ videoFadeOutSec: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="form-group">
+          <div className="overlay-slider-head">
+            <label htmlFor="fade-clip-audio-in">เสียงคลิปต้นฉบับค่อยๆ ดังขึ้น (Audio In)</label>
+            <span className="overlay-val-pill">
+              {fades.clipAudioFadeInSec > 0 ? `${fades.clipAudioFadeInSec.toFixed(2)}s` : 'ปิด'}
+            </span>
+          </div>
+          <input
+            id="fade-clip-audio-in"
+            type="range"
+            min={0}
+            max={3}
+            step={0.05}
+            value={fades.clipAudioFadeInSec}
+            onChange={(e) => updateFades({ clipAudioFadeInSec: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="form-group">
+          <div className="overlay-slider-head">
+            <label htmlFor="fade-clip-audio-out">เสียงคลิปต้นฉบับค่อยๆ เฟดลง (Audio Out)</label>
+            <span className="overlay-val-pill">
+              {fades.clipAudioFadeOutSec > 0 ? `${fades.clipAudioFadeOutSec.toFixed(1)}s` : 'ปิด'}
+            </span>
+          </div>
+          <input
+            id="fade-clip-audio-out"
+            type="range"
+            min={0}
+            max={5}
+            step={0.1}
+            value={fades.clipAudioFadeOutSec}
+            onChange={(e) => updateFades({ clipAudioFadeOutSec: Number(e.target.value) })}
+          />
+        </div>
+
+        {bgm ? (
+          <div className="outro-bgm-hint">
+            <span className="muted-text">
+              ♪ เพลง BGM กำลังตั้ง Fade-in <strong>{(bgm.fadeInSec ?? 1).toFixed(1)}s</strong> /
+              Fade-out <strong>{(bgm.fadeOutSec ?? 2).toFixed(1)}s</strong>
+            </span>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setActiveInspectorTab('music')}
+            >
+              ปรับที่แท็บเพลง →
+            </button>
+          </div>
+        ) : (
+          <div className="muted-text" style={{ fontSize: '0.76rem' }}>
+            เคล็ดลับ: เมื่อใส่เพลง BGM ในแท็บ "เพลง" เสียงเพลงจะเล่นต่อเนื่องเข้าสู่ Outro แล้วค่อยๆ เฟดเงียบสนิทพอดีตอนจบครับ
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

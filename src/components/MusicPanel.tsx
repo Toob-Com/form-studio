@@ -292,6 +292,75 @@ export const MusicPanel: React.FC = () => {
               />
             </div>
 
+            {/* BGM Fade-In */}
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="bgm-fade-in-slider">↗ ค่อยๆ ดังขึ้นตอนเปิดเพลง (Fade-in)</label>
+                <span className="overlay-val-pill">
+                  {(bgm.fadeInSec ?? 1.0) > 0 ? `${(bgm.fadeInSec ?? 1.0).toFixed(1)} วิ` : 'ปิด'}
+                </span>
+              </div>
+              <input
+                id="bgm-fade-in-slider"
+                type="range"
+                min={0}
+                max={5}
+                step={0.2}
+                value={bgm.fadeInSec ?? 1.0}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setBgm((prev) => (prev ? { ...prev, fadeInSec: v } : prev));
+                }}
+              />
+            </div>
+
+            {/* BGM Fade-Out */}
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="bgm-fade-out-slider">↘ ค่อยๆ เฟดลงตอนจบเพลง (Fade-out)</label>
+                <span className="overlay-val-pill">
+                  {(bgm.fadeOutSec ?? 2.0) > 0 ? `${(bgm.fadeOutSec ?? 2.0).toFixed(1)} วิ` : 'ปิด'}
+                </span>
+              </div>
+              <input
+                id="bgm-fade-out-slider"
+                type="range"
+                min={0}
+                max={8}
+                step={0.2}
+                value={bgm.fadeOutSec ?? 2.0}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setBgm((prev) => (prev ? { ...prev, fadeOutSec: v } : prev));
+                }}
+              />
+              <div className="overlay-quick-chips">
+                {[0, 1, 2, 3, 4].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`btn-sm ${Math.abs((bgm.fadeOutSec ?? 2.0) - sec) < 0.05 ? 'btn-primary' : ''}`}
+                    onClick={() => setBgm((prev) => (prev ? { ...prev, fadeOutSec: sec } : prev))}
+                  >
+                    {sec === 0 ? 'ปิด' : `${sec} วิ`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={clips.length === 0}
+                  title="กระโดดไปฟัง 5 วินาทีสุดท้ายเพื่อทดสอบจังหวะเฟดจบ"
+                  onClick={() => {
+                    stopAudition();
+                    setPlayheadSec(Math.max(0, Number((totalDurationSec - 5).toFixed(2))));
+                    setIsPlaying(true);
+                  }}
+                >
+                  ▶ ฟังช่วงจบ
+                </button>
+              </div>
+            </div>
+
             <label className="checkbox-row">
               <input
                 type="checkbox"

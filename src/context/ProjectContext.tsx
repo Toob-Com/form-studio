@@ -19,6 +19,9 @@ import type {
   GeminiModelId,
   ImageOverlay,
   MediaAsset,
+  OutroOptions,
+  OutroTemplateId,
+  ProjectFadeOptions,
   ResolutionTier,
   SavedProjectData,
   SubtitleCue,
@@ -36,9 +39,16 @@ import {
 } from '../../shared/history';
 import type { PlatformPreset } from '../../shared/labels';
 import {
+  createDefaultOutro,
+  DEFAULT_FADE_OPTIONS,
+  OUTRO_PRESETS,
+} from '../../shared/outroUtils';
+import {
+  computeOutroTiming,
   computeTimelineSegments,
   reorderArrayItem,
   splitClipsAtPlayhead,
+  type OutroTiming,
 } from '../../shared/timelineUtils';
 import * as backend from '../services/backendClient';
 
@@ -85,6 +95,8 @@ export interface ProjectSnapshot {
   subtitleFontSize: number;
   overlays: ImageOverlay[];
   bgm: BgmOptions | null;
+  fades: ProjectFadeOptions;
+  outro: OutroOptions;
 }
 
 const INITIAL_SNAPSHOT: ProjectSnapshot = {
@@ -103,6 +115,8 @@ const INITIAL_SNAPSHOT: ProjectSnapshot = {
   subtitleFontSize: 24,
   overlays: [],
   bgm: null,
+  fades: { ...DEFAULT_FADE_OPTIONS },
+  outro: createDefaultOutro('brand-clinic'),
 };
 
 type HistoryAction =
@@ -154,7 +168,7 @@ function isEditableTextFocus(target: EventTarget | null): boolean {
   return false;
 }
 
-export type InspectorTabId = 'ai' | 'clip' | 'overlays' | 'subtitles' | 'music' | 'export';
+export type InspectorTabId = 'ai' | 'clip' | 'overlays' | 'subtitles' | 'music' | 'outro' | 'export';
 
 interface ProjectContextValue {
   isElectron: boolean;
@@ -177,8 +191,19 @@ interface ProjectContextValue {
   selectedClip: TimelineClip | null;
   playheadSec: number;
   setPlayheadSec: React.Dispatch<React.SetStateAction<number>>;
+  clipsDurationSec: number;
   totalDurationSec: number;
   totalOverlapSec: number;
+  outroTiming: OutroTiming;
+  fades: ProjectFadeOptions;
+  updateFades: (patch: Partial<ProjectFadeOptions>) => void;
+  outro: OutroOptions;
+  updateOutro: (patch: Partial<OutroOptions>) => void;
+  applyOutroTemplate: (template: OutroTemplateId) => void;
+  pickOutroLogo: () => Promise<void>;
+  setOutroLogoFromBrowserFile: (file: File) => Promise<void>;
+  setOutroLogoFromAsset: (asset: MediaAsset) => void;
+  clearOutroLogo: () => void;
   aspect: AspectPreset;
   setAspect: (aspect: AspectPreset) => void;
   resolution: ResolutionTier;
@@ -988,9 +1013,11 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         volume: 0.35,
         duckSpeech: true,
         loop: true,
+        fadeInSec: 1.0,
+        fadeOutSec: 2.0,
       },
     }));
-    setGlobalNotice(`เพิ่มเพลงประกอบ "${picked.name}" แล้ว (ฟังพร้อมพรีวิวได้ทันที)`);
+    setGlobalNotice(`เพิ่มเพลงประกอบ "${picked.name}" แล้ว (เปิด Fade-in 1s / Fade-out 2s อัตโนมัติ)`);
   }, [commit]);
 
   const setBgmFromBrowserFile = useCallback(
@@ -1008,12 +1035,140 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           volume: 0.35,
           duckSpeech: true,
           loop: true,
+          fadeInSec: 1.0,
+          fadeOutSec: 2.0,
         },
       }));
-      setGlobalNotice(`เพิ่มเพลงประกอบ "${uploaded.name}" แล้ว (ฟังพร้อมพรีวิวได้ทันที)`);
+      setGlobalNotice(`เพิ่มเพลงประกอบ "${uploaded.name}" แล้ว (เปิด Fade-in 1s / Fade-out 2s อัตโนมัติ)`);
     },
     [commit]
   );
+
+  const updateFades = useCallback(
+    (patch: Partial<ProjectFadeOptions>) => {
+      commit(
+        (p) => {
+          const next = { ...p.fades, ...patch };
+          return {
+            ...p,
+            fades: {
+              videoFadeInSec: Math.max(0, Math.min(3, Number(next.videoFadeInSec) || 0)),
+              videoFadeOutSec: Math.max(0, Math.min(4, Number(next.videoFadeOutSec) || 0)),
+              clipAudioFadeInSec: Math.max(0, Math.min(3, Number(next.clipAudioFadeInSec) || 0)),
+              clipAudioFadeOutSec: Math.max(0, Math.min(5, Number(next.clipAudioFadeOutSec) || 0)),
+            },
+          };
+        },
+        { mergeKey: 'project-fades' }
+      );
+    },
+    [commit]
+  );
+
+  const updateOutro = useCallback(
+    (patch: Partial<OutroOptions>) => {
+      commit(
+        (p) => {
+          const next = { ...p.outro, ...patch };
+          next.durationSec = Math.max(1.5, Math.min(12, Number(next.durationSec) || 3.5));
+          next.transitionDurationSec = Math.max(
+            0,
+            Math.min(1.5, Number(next.transitionDurationSec) || 0)
+          );
+          if (typeof next.logoScale === 'number') {
+            next.logoScale = Math.max(0.12, Math.min(0.45, next.logoScale));
+          }
+          return { ...p, outro: next };
+        },
+        { mergeKey: 'project-outro' }
+      );
+    },
+    [commit]
+  );
+
+  const applyOutroTemplate = useCallback(
+    (template: OutroTemplateId) => {
+      const preset = OUTRO_PRESETS[template];
+      if (!preset) return;
+      commit((p) => ({
+        ...p,
+        outro: {
+          ...p.outro,
+          ...preset.defaults,
+          enabled: true,
+        },
+      }));
+      setGlobalNotice(`เลือกเทมเพลตปิดท้าย "${preset.label}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const pickOutroLogo = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const picked = await window.ttmApi.pickOverlayImage();
+    if (!picked) return;
+    commit((p) => ({
+      ...p,
+      outro: {
+        ...p.outro,
+        enabled: true,
+        logoPath: picked.path,
+        logoName: picked.name,
+        logoMediaUrl: picked.mediaUrl,
+        logoScale: p.outro.logoScale ?? 0.24,
+      },
+    }));
+    setGlobalNotice(`ตั้งโลโก้ปิดท้าย "${picked.name}" แล้ว`);
+  }, [commit]);
+
+  const setOutroLogoFromBrowserFile = useCallback(
+    async (file: File) => {
+      const uploaded = await backend.uploadBrowserOverlayImage(file);
+      commit((p) => ({
+        ...p,
+        outro: {
+          ...p.outro,
+          enabled: true,
+          logoPath: uploaded.path,
+          logoName: uploaded.name,
+          logoMediaUrl: uploaded.mediaUrl,
+          logoScale: p.outro.logoScale ?? 0.24,
+        },
+      }));
+      setGlobalNotice(`ตั้งโลโก้ปิดท้าย "${uploaded.name}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const setOutroLogoFromAsset = useCallback(
+    (asset: MediaAsset) => {
+      commit((p) => ({
+        ...p,
+        outro: {
+          ...p.outro,
+          enabled: true,
+          logoPath: asset.path,
+          logoName: asset.name,
+          logoMediaUrl: asset.mediaUrl,
+          logoScale: p.outro.logoScale ?? 0.24,
+        },
+      }));
+      setGlobalNotice(`ตั้งโลโก้ปิดท้ายจาก "${asset.name}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const clearOutroLogo = useCallback(() => {
+    commit((p) => ({
+      ...p,
+      outro: {
+        ...p.outro,
+        logoPath: undefined,
+        logoName: undefined,
+        logoMediaUrl: undefined,
+      },
+    }));
+  }, [commit]);
 
   const saveAiSettings = useCallback(
     async (input: { apiKey?: string; defaultModel?: GeminiModelId }) => {
@@ -1039,6 +1194,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       subtitles: present.subtitles,
       overlays: present.overlays,
       bgm: present.bgm,
+      fades: present.fades,
+      outro: present.outro,
     };
     const savedPath = await backend.saveProjectCompat(data);
     if (savedPath) {
@@ -1065,6 +1222,10 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           subtitles: data.subtitles || [],
           overlays: data.overlays || [],
           bgm: data.bgm || null,
+          fades: data.fades ? { ...DEFAULT_FADE_OPTIONS, ...data.fades } : { ...DEFAULT_FADE_OPTIONS },
+          outro: data.outro
+            ? { ...createDefaultOutro(data.outro.template || 'brand-clinic'), ...data.outro }
+            : createDefaultOutro('brand-clinic'),
         },
       });
       setAssets(loadedAssets);
@@ -1160,6 +1321,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         subtitles: present.subtitles,
         overlays: present.overlays,
         bgm: present.bgm,
+        fades: present.fades,
+        outro: present.outro,
       };
       try {
         window.localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(draft));
@@ -1175,18 +1338,27 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [present.clips, selectedClipId]
   );
 
-  const { totalDurationSec, totalOverlapSec } = useMemo(() => {
+  const { clipsDurationSec, totalDurationSec, totalOverlapSec, outroTiming } = useMemo(() => {
     const computed = computeTimelineSegments(
       present.clips,
       present.transition,
       present.transitionDurationSec,
       present.globalSpeed
     );
+    const outroT = computeOutroTiming(computed.totalDurationSec, present.outro);
     return {
-      totalDurationSec: Number(computed.totalDurationSec.toFixed(2)),
+      clipsDurationSec: Number(computed.totalDurationSec.toFixed(2)),
+      totalDurationSec: Number(outroT.finalTotalDurationSec.toFixed(2)),
       totalOverlapSec: Number(computed.totalOverlapSec.toFixed(2)),
+      outroTiming: outroT,
     };
-  }, [present.clips, present.transition, present.transitionDurationSec, present.globalSpeed]);
+  }, [
+    present.clips,
+    present.transition,
+    present.transitionDurationSec,
+    present.globalSpeed,
+    present.outro,
+  ]);
 
   useEffect(() => {
     setPlayheadSec((prev) => {
@@ -1218,8 +1390,19 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         selectedClip,
         playheadSec,
         setPlayheadSec,
+        clipsDurationSec,
         totalDurationSec,
         totalOverlapSec,
+        outroTiming,
+        fades: present.fades,
+        updateFades,
+        outro: present.outro,
+        updateOutro,
+        applyOutroTemplate,
+        pickOutroLogo,
+        setOutroLogoFromBrowserFile,
+        setOutroLogoFromAsset,
+        clearOutroLogo,
         aspect: present.aspect,
         setAspect,
         resolution: present.resolution,

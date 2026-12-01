@@ -48,6 +48,8 @@ export const ExportPanel: React.FC = () => {
     subtitleFontSize,
     overlays,
     bgm,
+    fades,
+    outro,
     totalDurationSec,
     totalOverlapSec,
     setBgm,
@@ -132,6 +134,8 @@ export const ExportPanel: React.FC = () => {
           subtitleFontSize,
           overlays,
           bgm,
+          fades,
+          outro,
         },
         safeName,
         (p) => setProgress(p),
@@ -384,7 +388,26 @@ export const ExportPanel: React.FC = () => {
               MB
             </strong>
           </span>
-          <span>เพลงประกอบ: <strong>{bgm ? 'มี' : 'ไม่มี'}</strong></span>
+          <span>
+            เพลงประกอบ:{' '}
+            <strong>
+              {bgm
+                ? `มี (Fade ${(bgm.fadeInSec ?? 1).toFixed(1)}s/${(bgm.fadeOutSec ?? 2).toFixed(1)}s)`
+                : 'ไม่มี'}
+            </strong>
+          </span>
+          <span>
+            ปิดท้าย / Outro:{' '}
+            <strong>{outro.enabled ? `เปิด (+${outro.durationSec.toFixed(1)}s)` : 'ปิด'}</strong>
+          </span>
+          <span>
+            เฟดภาพ:{' '}
+            <strong>
+              {fades.videoFadeInSec > 0 || fades.videoFadeOutSec > 0
+                ? `${fades.videoFadeInSec.toFixed(1)}s / ${fades.videoFadeOutSec.toFixed(1)}s`
+                : 'ปิด'}
+            </strong>
+          </span>
         </div>
         {subtitleWarnCount > 0 && (
           <div className="export-preflight-warn">

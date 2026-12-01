@@ -301,6 +301,17 @@ export function createDevApiMiddleware(
     return { ...bgm, path: assertServerAllowedPath(target, 'เพลงประกอบ') };
   };
 
+  const mapOutroToServer = (outro: ExportRequest['outro']): ExportRequest['outro'] => {
+    if (!outro?.logoPath) return outro;
+    let target = outro.logoPath;
+    if (outro.logoMediaUrl?.startsWith('/api/media/stream/')) {
+      const mediaId = outro.logoMediaUrl.slice('/api/media/stream/'.length);
+      const mapped = uploadedMedia.get(mediaId);
+      if (mapped) target = mapped;
+    }
+    return { ...outro, logoPath: assertServerAllowedPath(target, 'โลโก้ปิดท้าย') };
+  };
+
   return async function devApiMiddleware(
     req: IncomingMessage,
     res: ServerResponse,
@@ -670,8 +681,47 @@ export function createDevApiMiddleware(
           }
         }
 
+        let resolvedOutro = data.outro ?? null;
+        if (resolvedOutro?.logoPath) {
+          const logoPath = path.resolve(resolvedOutro.logoPath);
+          if (isProd && !isPathInsideDir(logoPath, uploadDir)) {
+            missingFiles.push(resolvedOutro.logoName || 'ไฟล์โลโก้ปิดท้ายภายนอก');
+            resolvedOutro = {
+              ...resolvedOutro,
+              logoPath: undefined,
+              logoName: undefined,
+              logoMediaUrl: undefined,
+            };
+          } else {
+            try {
+              await fsp.access(logoPath);
+              const logoId = crypto.randomUUID();
+              uploadedMedia.set(logoId, logoPath);
+              resolvedOutro = {
+                ...resolvedOutro,
+                logoPath,
+                logoMediaUrl: `/api/media/stream/${logoId}`,
+              };
+            } catch {
+              missingFiles.push(resolvedOutro.logoName || resolvedOutro.logoPath || 'โลโก้ปิดท้าย');
+              resolvedOutro = {
+                ...resolvedOutro,
+                logoPath: undefined,
+                logoName: undefined,
+                logoMediaUrl: undefined,
+              };
+            }
+          }
+        }
+
         sendJson(res, 200, {
-          data: { ...data, clips: validClips, bgm: resolvedBgm, overlays: validOverlays },
+          data: {
+            ...data,
+            clips: validClips,
+            bgm: resolvedBgm,
+            overlays: validOverlays,
+            outro: resolvedOutro,
+          },
           assets,
           missingFiles,
         });
@@ -684,6 +734,7 @@ export function createDevApiMiddleware(
           ...body,
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
+          outro: mapOutroToServer(body.outro),
         });
         sendJson(res, 200, snap);
         return;
@@ -713,6 +764,7 @@ export function createDevApiMiddleware(
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
           bgm: mapBgmToServer(body.bgm),
+          outro: mapOutroToServer(body.outro),
           outputPath: outPath,
         };
 

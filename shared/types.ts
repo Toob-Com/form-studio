@@ -69,6 +69,46 @@ export interface BgmOptions {
   volume: number; // 0.0 - 1.0
   duckSpeech: boolean;
   loop: boolean;
+  fadeInSec?: number; // 0 - 5s smooth music fade-in (default 1.0s)
+  fadeOutSec?: number; // 0 - 8s smooth music fade-out (default 2.0s)
+}
+
+export interface ProjectFadeOptions {
+  videoFadeInSec: number; // 0 - 3s fade from black at start
+  videoFadeOutSec: number; // 0 - 4s fade to black at end
+  clipAudioFadeInSec: number; // 0 - 3s original clip audio fade-in
+  clipAudioFadeOutSec: number; // 0 - 5s original clip audio fade-out
+}
+
+export type OutroTemplateId =
+  | 'brand-clinic'
+  | 'social-cta'
+  | 'rolling-credits'
+  | 'minimal-fade';
+
+export type OutroBackgroundStyle =
+  | 'clinic-emerald'
+  | 'dark-cinema'
+  | 'warm-gold'
+  | 'blur-last-frame'
+  | 'pure-black';
+
+export interface OutroOptions {
+  enabled: boolean;
+  template: OutroTemplateId;
+  backgroundStyle: OutroBackgroundStyle;
+  durationSec: number; // 1.5 - 12s
+  transitionIn: 'fade' | 'fadeblack' | 'cut';
+  transitionDurationSec: number; // 0 - 1.5s
+  headline: string;
+  subtitle: string;
+  ctaBadge: string;
+  contactLine: string;
+  creditsBody: string; // multiline text used by rolling-credits template
+  logoPath?: string;
+  logoName?: string;
+  logoMediaUrl?: string;
+  logoScale?: number; // 0.12 - 0.45 fraction of video width
 }
 
 export type OverlayPosition =
@@ -110,6 +150,8 @@ export interface ExportRequest {
   subtitleFontSize: number;
   overlays?: ImageOverlay[];
   bgm: BgmOptions | null;
+  fades?: ProjectFadeOptions;
+  outro?: OutroOptions | null;
   outputPath: string;
 }
 
@@ -139,6 +181,8 @@ export interface PreviewSnapshotRequest {
   burnSubtitles: boolean;
   subtitleFontSize: number;
   overlays?: ImageOverlay[];
+  fades?: ProjectFadeOptions;
+  outro?: OutroOptions | null;
   timeSec: number;
 }
 
@@ -264,4 +308,6 @@ export interface SavedProjectData {
   subtitles: SubtitleCue[];
   overlays?: ImageOverlay[];
   bgm: BgmOptions | null;
+  fades?: ProjectFadeOptions;
+  outro?: OutroOptions | null;
 }

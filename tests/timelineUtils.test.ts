@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { TimelineClip } from '../shared/types';
 import {
+  computeAudioEnvelopeGain,
+  computeOutroTiming,
   computeTimelineSegments,
+  computeVideoFadeVisibility,
   reorderArrayItem,
   splitClipsAtPlayhead,
 } from '../shared/timelineUtils';
+import { createDefaultOutro, generateOutroAssContent } from '../shared/outroUtils';
 
 function makeVideoClip(id: string, trimStartSec: number, durationSec: number, speed = 1): TimelineClip {
   return {
@@ -73,5 +77,63 @@ describe('timelineUtils split and reorder helpers', () => {
     const c1 = makeVideoClip('c1', 0, 4, 1);
     expect(splitClipsAtPlayhead([c1], 0.05, 'cut', 0.5, 1)).toBeNull();
     expect(splitClipsAtPlayhead([c1], 3.95, 'cut', 0.5, 1)).toBeNull();
+  });
+
+  it('computes Outro timing, quarter-sine audio fade envelope, and video fade visibility accurately', () => {
+    const outro = {
+      ...createDefaultOutro('brand-clinic'),
+      enabled: true,
+      durationSec: 3.5,
+      transitionIn: 'fade' as const,
+      transitionDurationSec: 0.5,
+    };
+    const timing = computeOutroTiming(10, outro);
+    expect(timing.enabled).toBe(true);
+    expect(timing.outroStartSec).toBe(9.5);
+    expect(timing.outroEndSec).toBe(13);
+    expect(timing.finalTotalDurationSec).toBe(13);
+
+    // Quarter-sine audio fade envelope: 0 at edges, 1 in middle
+    expect(computeAudioEnvelopeGain(0, 10, 1, 2)).toBeCloseTo(0, 3);
+    expect(computeAudioEnvelopeGain(0.5, 10, 1, 2)).toBeGreaterThan(0.65);
+    expect(computeAudioEnvelopeGain(5, 10, 1, 2)).toBeCloseTo(1, 3);
+    expect(computeAudioEnvelopeGain(9, 10, 1, 2)).toBeGreaterThan(0.65);
+    expect(computeAudioEnvelopeGain(10, 10, 1, 2)).toBeCloseTo(0, 3);
+
+    // Scales cleanly when fadeIn + fadeOut exceeds total duration
+    expect(computeAudioEnvelopeGain(1, 2, 3, 3)).toBeCloseTo(1, 2);
+
+    // Video fade visibility
+    expect(computeVideoFadeVisibility(0, 10, 1, 1)).toBeCloseTo(0, 3);
+    expect(computeVideoFadeVisibility(0.5, 10, 1, 1)).toBeCloseTo(0.5, 3);
+    expect(computeVideoFadeVisibility(5, 10, 1, 1)).toBeCloseTo(1, 3);
+    expect(computeVideoFadeVisibility(9.5, 10, 1, 1)).toBeCloseTo(0.5, 3);
+    expect(computeVideoFadeVisibility(10, 10, 1, 1)).toBeCloseTo(0, 3);
+  });
+
+  it('generates UTF-8 BOM ASS scripts for brand-clinic card and rolling-credits Outro templates', () => {
+    const clinicAss = generateOutroAssContent(
+      { ...createDefaultOutro('brand-clinic'), enabled: true },
+      '9:16',
+      '1080p',
+      'Tahoma'
+    );
+    expect(clinicAss.startsWith('\uFEFF')).toBe(true);
+    expect(clinicAss).toContain('PlayResX: 1080');
+    expect(clinicAss).toContain('PlayResY: 1920');
+    expect(clinicAss).toContain('FORM TTM Clinic');
+    expect(clinicAss).toContain('\\fad(');
+    expect(clinicAss).toContain('\\move(');
+
+    const rollingAss = generateOutroAssContent(
+      { ...createDefaultOutro('rolling-credits'), enabled: true, durationSec: 6 },
+      '16:9',
+      '720p',
+      'Tahoma'
+    );
+    expect(rollingAss).toContain('PlayResX: 1280');
+    expect(rollingAss).toContain('Style: CreditHead');
+    expect(rollingAss).toContain('ขอบคุณที่รับชม');
+    expect(rollingAss).toContain('\\move(640,');
   });
 });

@@ -7,7 +7,14 @@ import {
   wrapSubtitleText,
 } from '../../shared/subtitleUtils';
 import {
+  getOutroLayoutPlan,
+  OUTRO_BG_THEMES,
+  OUTRO_PRESETS,
+} from '../../shared/outroUtils';
+import {
+  computeAudioEnvelopeGain,
   computeTimelineSegments,
+  computeVideoFadeVisibility,
   resolveTimelinePosition,
 } from '../../shared/timelineUtils';
 import { useProject } from '../context/ProjectContext';
@@ -71,6 +78,10 @@ export const PreviewPlayer: React.FC = () => {
     subtitleFontSize,
     overlays,
     bgm,
+    fades,
+    outro,
+    outroTiming,
+    totalDurationSec,
     playheadSec,
     setPlayheadSec,
     isPlaying,
@@ -101,7 +112,7 @@ export const PreviewPlayer: React.FC = () => {
     height: 340,
   });
 
-  const { segments, totalDurationSec } = useMemo(
+  const { segments } = useMemo(
     () => computeTimelineSegments(clips, transition, transitionDurationSec, globalSpeed),
     [clips, transition, transitionDurationSec, globalSpeed]
   );
@@ -110,6 +121,11 @@ export const PreviewPlayer: React.FC = () => {
     () => resolveTimelinePosition(segments, playheadSec),
     [segments, playheadSec]
   );
+
+  const inOutroZone =
+    outroTiming.enabled && clips.length > 0 && playheadSec >= outroTiming.outroStartSec - 0.01;
+  const inPureOutro =
+    outroTiming.enabled && clips.length > 0 && playheadSec >= outroTiming.clipsDurationSec - 0.02;
 
   const subMetrics = useMemo(
     () => getSubtitleMetrics(aspect, resolution, subtitleFontSize),
@@ -149,6 +165,8 @@ export const PreviewPlayer: React.FC = () => {
     clips,
     subtitles,
     overlays,
+    fades,
+    outro,
   ]);
 
   useEffect(() => {
@@ -178,6 +196,12 @@ export const PreviewPlayer: React.FC = () => {
     const video = videoRef.current;
     if (!video || !pos || pos.activeSegment.clip.kind !== 'video') return;
 
+    if (inPureOutro) {
+      video.volume = 0;
+      if (!video.paused) video.pause();
+      return;
+    }
+
     const targetRate = Math.max(0.25, Math.min(4.0, pos.activeSegment.effectiveSpeed || 1));
     if (Math.abs(video.playbackRate - targetRate) > 0.01) {
       try {
@@ -188,7 +212,16 @@ export const PreviewPlayer: React.FC = () => {
     }
 
     const clipVol = Math.max(0, Math.min(1, pos.activeSegment.clip.volume ?? 1));
-    video.volume = previewMuted || pos.activeSegment.clip.muted ? 0 : clipVol;
+    const clipFadeGain = computeAudioEnvelopeGain(
+      playheadSec,
+      outroTiming.clipsDurationSec,
+      fades.clipAudioFadeInSec,
+      fades.clipAudioFadeOutSec
+    );
+    video.volume =
+      previewMuted || pos.activeSegment.clip.muted
+        ? 0
+        : Math.max(0, Math.min(1, clipVol * clipFadeGain));
 
     const targetTime = pos.sourceSeekSec;
     if (Math.abs(video.currentTime - targetTime) > 0.28) {
@@ -206,7 +239,7 @@ export const PreviewPlayer: React.FC = () => {
     } else if (!video.paused) {
       video.pause();
     }
-  }, [pos, isPlaying, previewMuted]);
+  }, [pos, isPlaying, previewMuted, inPureOutro, playheadSec, outroTiming.clipsDurationSec, fades]);
 
   // Keep previous clip's video element aligned during crossfade overlaps
   useEffect(() => {
@@ -251,15 +284,25 @@ export const PreviewPlayer: React.FC = () => {
       }
     }
 
-    // Apply ducking preview approximation when active clip has unmuted audio
-    const clipSpeaks = Boolean(
-      pos?.activeSegment.clip.kind === 'video' &&
-        pos.activeSegment.clip.hasAudio &&
-        !pos.activeSegment.clip.muted
-    );
+    // Apply ducking preview approximation when active clip has unmuted audio + smooth fade-in/out
+    const clipSpeaks =
+      !inPureOutro &&
+      Boolean(
+        pos?.activeSegment.clip.kind === 'video' &&
+          pos.activeSegment.clip.hasAudio &&
+          !pos.activeSegment.clip.muted
+      );
     const baseVol = Math.max(0, Math.min(1, bgm.volume ?? 0.35));
-    const effectiveVol = previewMuted ? 0 : bgm.duckSpeech && clipSpeaks ? baseVol * 0.45 : baseVol;
-    audio.volume = effectiveVol;
+    const fadeGain = computeAudioEnvelopeGain(
+      playheadSec,
+      totalDurationSec,
+      bgm.fadeInSec ?? 1.0,
+      bgm.fadeOutSec ?? 2.0
+    );
+    const effectiveVol = previewMuted
+      ? 0
+      : (bgm.duckSpeech && clipSpeaks ? baseVol * 0.45 : baseVol) * fadeGain;
+    audio.volume = Math.max(0, Math.min(1, effectiveVol));
 
     if (Math.abs(audio.currentTime - targetTime) > 0.3) {
       try {
@@ -276,7 +319,7 @@ export const PreviewPlayer: React.FC = () => {
     } else if (!audio.paused) {
       audio.pause();
     }
-  }, [bgm, clips.length, isPlaying, playheadSec, previewMuted, pos]);
+  }, [bgm, clips.length, isPlaying, playheadSec, previewMuted, pos, inPureOutro, totalDurationSec]);
 
   useEffect(() => {
     if (pos) {
@@ -336,13 +379,22 @@ export const PreviewPlayer: React.FC = () => {
     setSnapshotUrl(null);
     if (willPlay && bgm?.mediaUrl && bgmAudioRef.current) {
       const audio = bgmAudioRef.current;
-      const startPos = (bgm.startSec ?? 0) + (playheadSec >= totalDurationSec - 0.05 ? 0 : playheadSec);
+      const playFrom = playheadSec >= totalDurationSec - 0.05 ? 0 : playheadSec;
+      const startPos = (bgm.startSec ?? 0) + playFrom;
       try {
         audio.currentTime = startPos;
       } catch {
         // ignore if metadata not ready yet
       }
-      audio.volume = previewMuted ? 0 : Math.max(0, Math.min(1, bgm.volume ?? 0.35));
+      const startFadeGain = computeAudioEnvelopeGain(
+        playFrom,
+        totalDurationSec,
+        bgm.fadeInSec ?? 1.0,
+        bgm.fadeOutSec ?? 2.0
+      );
+      audio.volume = previewMuted
+        ? 0
+        : Math.max(0, Math.min(1, (bgm.volume ?? 0.35) * startFadeGain));
       void audio.play().catch(() => {});
     }
     setIsPlaying(willPlay);
@@ -366,6 +418,8 @@ export const PreviewPlayer: React.FC = () => {
         burnSubtitles,
         subtitleFontSize,
         overlays,
+        fades,
+        outro,
         timeSec: playheadSec,
       });
       setSnapshotUrl(snap.dataUrl);
@@ -378,6 +432,7 @@ export const PreviewPlayer: React.FC = () => {
   };
 
   const activeClip = pos?.activeSegment.clip ?? null;
+  const lastClip = clips.length > 0 ? clips[clips.length - 1] : null;
   const prevClip = pos?.previousSegment?.clip ?? null;
   const transProgress = pos?.transitionProgress ?? null;
   const activeTransitionType = pos?.activeSegment.effectiveTransition ?? 'cut';
@@ -393,6 +448,72 @@ export const PreviewPlayer: React.FC = () => {
       : activeTransitionType === 'fadeblack'
         ? Math.max(0, 1 - transProgress * 2)
         : 1 - transProgress;
+
+  // Live CapCut-style Outro layer math
+  const localOutroSec = inOutroZone ? Math.max(0, playheadSec - outroTiming.outroStartSec) : 0;
+  const outroProgress =
+    inOutroZone && outroTiming.outroDurationSec > 0
+      ? Math.max(0, Math.min(1, localOutroSec / outroTiming.outroDurationSec))
+      : 0;
+  const outroTransRatio =
+    inOutroZone && outroTiming.transitionSec > 0 && outro.transitionIn !== 'cut'
+      ? Math.max(0, Math.min(1, localOutroSec / outroTiming.transitionSec))
+      : 1;
+  const outroLayerOpacity = !inOutroZone
+    ? 0
+    : outro.transitionIn === 'fadeblack' && outroTiming.transitionSec > 0
+      ? Math.max(0, (outroTransRatio - 0.5) * 2)
+      : outroTransRatio;
+  const outroFadeBlackDipOpacity =
+    inOutroZone && outro.transitionIn === 'fadeblack' && outroTiming.transitionSec > 0
+      ? outroTransRatio < 0.5
+        ? outroTransRatio * 2
+        : (1 - outroTransRatio) * 2
+      : 0;
+  const outroTheme =
+    OUTRO_BG_THEMES[outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
+  const outroLayout = getOutroLayoutPlan(aspect, resolution, Boolean(outro.logoMediaUrl));
+  const outroTextReveal = Math.max(0, Math.min(1, localOutroSec / 0.48));
+  const outroTailFade = Math.max(
+    0,
+    Math.min(1, (outroTiming.outroDurationSec - localOutroSec) / 0.45)
+  );
+  const outroContentAlpha = Math.min(outroTextReveal, outroTailFade);
+
+  // Master Video Fade-in / Fade-out curtain
+  const videoFadeVis = computeVideoFadeVisibility(
+    playheadSec,
+    totalDurationSec,
+    fades.videoFadeInSec,
+    fades.videoFadeOutSec
+  );
+  const fadeCurtainOpacity = Math.max(0, Math.min(1, 1 - videoFadeVis));
+
+  // Build rolling credits preview lines when template === 'rolling-credits'
+  const rollingCreditItems = useMemo(() => {
+    if (outro.template !== 'rolling-credits') return [];
+    const lines = (outro.creditsBody || '').replace(/\r\n/g, '\n').split('\n');
+    const items: Array<{ text: string; isHead: boolean }> = [];
+    if (outro.headline.trim()) {
+      items.push({ text: outro.headline.trim(), isHead: true });
+      items.push({ text: '', isHead: false });
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        items.push({ text: '', isHead: false });
+        continue;
+      }
+      const prevBlank = i === 0 || !lines[i - 1].trim();
+      const nextNonBlank = i + 1 < lines.length && Boolean(lines[i + 1].trim());
+      items.push({ text: trimmed, isHead: prevBlank && nextNonBlank });
+    }
+    if (outro.contactLine.trim()) {
+      items.push({ text: '', isHead: false });
+      items.push({ text: outro.contactLine.trim(), isHead: true });
+    }
+    return items;
+  }, [outro.template, outro.headline, outro.creditsBody, outro.contactLine]);
 
   return (
     <section className="nle-dock-pane nle-monitor-pane" aria-labelledby="preview-heading">
@@ -513,15 +634,16 @@ export const PreviewPlayer: React.FC = () => {
                   />
                 )}
 
-                {activeOverlays.map((ov) => (
-                  <img
-                    key={ov.id}
-                    className="preview-overlay-img"
-                    src={ov.mediaUrl}
-                    alt={ov.name}
-                    style={getOverlayPreviewStyle(ov, frameSize.width)}
-                  />
-                ))}
+                {!inPureOutro &&
+                  activeOverlays.map((ov) => (
+                    <img
+                      key={ov.id}
+                      className="preview-overlay-img"
+                      src={ov.mediaUrl}
+                      alt={ov.name}
+                      style={getOverlayPreviewStyle(ov, frameSize.width)}
+                    />
+                  ))}
 
                 {showSafeZone && (
                   <div
@@ -535,7 +657,7 @@ export const PreviewPlayer: React.FC = () => {
                   />
                 )}
 
-                {activeCues.length > 0 && (
+                {!inPureOutro && activeCues.length > 0 && (
                   <div
                     className="preview-subtitle-overlay"
                     style={{
@@ -550,6 +672,158 @@ export const PreviewPlayer: React.FC = () => {
                       )
                       .join('\n')}
                   </div>
+                )}
+
+                {outroFadeBlackDipOpacity > 0.01 && (
+                  <div
+                    className="preview-fade-curtain"
+                    style={{ opacity: outroFadeBlackDipOpacity, zIndex: 11 }}
+                    aria-hidden="true"
+                  />
+                )}
+
+                {inOutroZone && outroLayerOpacity > 0.01 && (
+                  <div
+                    className="preview-outro-layer"
+                    style={{
+                      opacity: outroLayerOpacity,
+                      background:
+                        outro.backgroundStyle === 'blur-last-frame'
+                          ? '#0a0c10'
+                          : outroTheme.cssBackground,
+                    }}
+                  >
+                    {outro.backgroundStyle === 'blur-last-frame' && lastClip && (
+                      <>
+                        {lastClip.kind === 'image' ? (
+                          <img
+                            className="preview-outro-blur-bg"
+                            src={lastClip.mediaUrl}
+                            alt=""
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <video
+                            className="preview-outro-blur-bg"
+                            src={lastClip.mediaUrl}
+                            muted
+                            playsInline
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="preview-outro-blur-scrim" aria-hidden="true" />
+                      </>
+                    )}
+
+                    {outro.template === 'rolling-credits' ? (
+                      <div
+                        className="preview-outro-rolling"
+                        style={{
+                          opacity: outroTailFade,
+                          transform: `translateY(${(105 - outroProgress * 220).toFixed(2)}%)`,
+                          paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                        }}
+                      >
+                        {rollingCreditItems.map((item, idx) =>
+                          item.text ? (
+                            <div
+                              key={idx}
+                              className={
+                                item.isHead ? 'preview-credit-head' : 'preview-credit-line'
+                              }
+                              style={{
+                                fontSize: `${Math.max(8, (item.isHead ? outroLayout.creditFontSize * 0.88 : outroLayout.creditFontSize) * scaleX).toFixed(1)}px`,
+                                color: item.isHead ? outroTheme.accentHex : '#ffffff',
+                              }}
+                            >
+                              {item.text}
+                            </div>
+                          ) : (
+                            <div
+                              key={idx}
+                              style={{
+                                height: `${Math.max(6, outroLayout.creditFontSize * 0.8 * scaleX).toFixed(1)}px`,
+                              }}
+                            />
+                          )
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        className="preview-outro-card"
+                        style={{
+                          opacity: outroContentAlpha,
+                          transform: `translateY(${((1 - outroTextReveal) * 12).toFixed(1)}px)`,
+                          paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                        }}
+                      >
+                        {outro.logoMediaUrl && (
+                          <img
+                            className="preview-outro-logo"
+                            src={outro.logoMediaUrl}
+                            alt={outro.logoName || 'Logo'}
+                            style={{
+                              width: `${((outro.logoScale ?? 0.24) * 100).toFixed(1)}%`,
+                            }}
+                          />
+                        )}
+                        {outro.headline.trim() && (
+                          <div
+                            className="preview-outro-headline"
+                            style={{
+                              fontSize: `${Math.max(11, outroLayout.titleFontSize * scaleX).toFixed(1)}px`,
+                              color:
+                                outro.template === 'brand-clinic'
+                                  ? outroTheme.accentHex
+                                  : '#ffffff',
+                            }}
+                          >
+                            {outro.headline}
+                          </div>
+                        )}
+                        {outro.subtitle.trim() && (
+                          <div
+                            className="preview-outro-subtitle"
+                            style={{
+                              fontSize: `${Math.max(8, outroLayout.subFontSize * scaleX).toFixed(1)}px`,
+                            }}
+                          >
+                            {outro.subtitle}
+                          </div>
+                        )}
+                        {outro.ctaBadge.trim() && outro.template !== 'minimal-fade' && (
+                          <div
+                            className="preview-outro-badge"
+                            style={{
+                              fontSize: `${Math.max(8, outroLayout.badgeFontSize * scaleX).toFixed(1)}px`,
+                              color: outroTheme.accentHex,
+                              borderColor: outroTheme.accentHex,
+                            }}
+                          >
+                            {outro.ctaBadge}
+                          </div>
+                        )}
+                        {outro.contactLine.trim() && (
+                          <div
+                            className="preview-outro-contact"
+                            style={{
+                              fontSize: `${Math.max(7.5, outroLayout.contactFontSize * scaleX).toFixed(1)}px`,
+                            }}
+                          >
+                            {outro.contactLine}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {fadeCurtainOpacity > 0.005 && (
+                  <div
+                    className="preview-fade-curtain"
+                    style={{ opacity: fadeCurtainOpacity }}
+                    aria-hidden="true"
+                  />
                 )}
               </>
             )}
@@ -733,6 +1007,10 @@ export const PreviewPlayer: React.FC = () => {
           </button>
           {snapshotInfo ? (
             <span className="nle-muted-xs">{snapshotInfo}</span>
+          ) : inPureOutro ? (
+            <span className="nle-muted-xs">
+              🎬 ปิดท้าย: {OUTRO_PRESETS[outro.template]?.label ?? outro.template}
+            </span>
           ) : activeClip ? (
             <span className="nle-muted-xs" title={activeClip.name}>
               #{pos!.activeSegment.index + 1} {activeClip.name}
