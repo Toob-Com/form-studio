@@ -87,39 +87,55 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose })
         <p className="muted-text">
           สถานะปัจจุบัน:{' '}
           {aiSettings?.hasApiKey
-            ? `เชื่อมต่อแล้ว (${aiSettings.maskedApiKey} จาก ${aiSettings.apiKeySource === 'settings' ? 'การตั้งค่าในแอป' : '.env'})`
+            ? `เชื่อมต่อแล้ว (${aiSettings.maskedApiKey}${aiSettings.readOnlyOnServer ? '' : ` จาก ${aiSettings.apiKeySource === 'settings' ? 'การตั้งค่าในแอป' : '.env'}`})`
             : 'ยังไม่ได้ใส่ Gemini API Key'}
         </p>
 
         <form onSubmit={handleSave} className="dialog-body">
-          <div className="field-group">
-            <label htmlFor="gemini-api-key-input">{t('apiKeyLabel')}</label>
-            <span id="gemini-api-key-hint" className="muted-text">
-              {t('apiKeyHint')}
-            </span>
-            <input
-              id="gemini-api-key-input"
-              type="password"
-              autoFocus
-              aria-describedby="gemini-api-key-hint"
-              placeholder={aiSettings?.hasApiKey ? 'ใส่คีย์ใหม่เพื่อเปลี่ยน (เว้นว่างถ้าใช้คีย์เดิม)' : 'AIza...'}
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-            />
-          </div>
+          {aiSettings?.readOnlyOnServer ? (
+            <div className="ai-plan-box">
+              <strong>จัดการ API Key บนเซิร์ฟเวอร์ (Production Mode)</strong>
+              <span className="muted-text">
+                เพื่อความปลอดภัย ระบบเว็บเซิร์ฟเวอร์จะอ่าน <code>GEMINI_API_KEY</code> จาก
+                Environment Variables ของ Plesk โดยตรง (ไม่สามารถแก้ไขจากหน้าเว็บสาธารณะได้)
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="field-group">
+                <label htmlFor="gemini-api-key-input">{t('apiKeyLabel')}</label>
+                <span id="gemini-api-key-hint" className="muted-text">
+                  {t('apiKeyHint')}
+                </span>
+                <input
+                  id="gemini-api-key-input"
+                  type="password"
+                  autoFocus
+                  aria-describedby="gemini-api-key-hint"
+                  placeholder={
+                    aiSettings?.hasApiKey
+                      ? 'ใส่คีย์ใหม่เพื่อเปลี่ยน (เว้นว่างถ้าใช้คีย์เดิม)'
+                      : 'AIza...'
+                  }
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                />
+              </div>
 
-          <div className="field-group">
-            <label htmlFor="gemini-default-model">{t('defaultModelLabel')}</label>
-            <select
-              id="gemini-default-model"
-              value={defaultModel}
-              onChange={(e) => setDefaultModel(e.target.value as GeminiModelId)}
-            >
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (แนะนำ: สมดุล เร็ว ฉลาด)</option>
-              <option value="gemini-4-argon">Gemini 4 Argon (วิเคราะห์เชิงลึก)</option>
-              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (ประหยัด เร็วมาก)</option>
-            </select>
-          </div>
+              <div className="field-group">
+                <label htmlFor="gemini-default-model">{t('defaultModelLabel')}</label>
+                <select
+                  id="gemini-default-model"
+                  value={defaultModel}
+                  onChange={(e) => setDefaultModel(e.target.value as GeminiModelId)}
+                >
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (แนะนำ: สมดุล เร็ว ฉลาด)</option>
+                  <option value="gemini-4-argon">Gemini 4 Argon (วิเคราะห์เชิงลึก)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (ประหยัด เร็วมาก)</option>
+                </select>
+              </div>
+            </>
+          )}
 
           <div className="field-group">
             <label htmlFor="studio-theme-select">ธีมหน้าจอแอปพลิเคชัน</label>
@@ -133,7 +149,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose })
               }}
             >
               <option value="system">
-                ตามระบบ Windows (ปัจจุบัน: {getSystemColorScheme() === 'dark' ? 'มืด' : 'สว่าง'})
+                ตามระบบเครื่อง (ปัจจุบัน: {getSystemColorScheme() === 'dark' ? 'มืด' : 'สว่าง'})
               </option>
               <option value="dark">โหมดมืดสตูดิโอ (Pro NLE Dark)</option>
               <option value="light">โหมดสว่าง (Light)</option>
@@ -146,9 +162,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose })
             <button type="button" onClick={handleClose}>
               {t('close')}
             </button>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? 'กำลังบันทึก...' : t('saveSettings')}
-            </button>
+            {!aiSettings?.readOnlyOnServer && (
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? 'กำลังบันทึก...' : t('saveSettings')}
+              </button>
+            )}
           </div>
         </form>
       </div>

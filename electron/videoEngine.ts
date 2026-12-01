@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -271,6 +272,31 @@ export function resolveOutputDimensions(
 export function escapeFilterPath(filePath: string): string {
   const posix = path.resolve(filePath).replace(/\\/g, '/');
   return posix.replace(/([\\:'\[\],;])/g, '\\$1');
+}
+
+function resolveSubtitleFontName(): string {
+  const envFont = process.env.SUBTITLE_FONT_NAME?.trim();
+  if (envFont) return envFont;
+  return process.platform === 'win32' ? 'Tahoma' : 'Noto Sans Thai';
+}
+
+function resolveSubtitleFontsDirClause(): string {
+  const candidates = [
+    process.env.SUBTITLE_FONTS_DIR,
+    path.resolve(__dirname, '..', '..', 'fonts'),
+    path.resolve(process.cwd(), 'fonts'),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const dir of candidates) {
+    try {
+      if (fsSync.existsSync(dir) && fsSync.statSync(dir).isDirectory()) {
+        return `:fontsdir='${escapeFilterPath(dir)}'`;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
 }
 
 function formatSrtTimestamp(totalSeconds: number): string {
@@ -594,14 +620,16 @@ export function buildFfmpegArgs(
   // Optional Thai subtitle burn-in (.ass with PlayResX/PlayResY and Thai word wrapping)
   if (request.burnSubtitles && srtFilePath) {
     const escapedSub = escapeFilterPath(srtFilePath);
+    const fontsDirClause = resolveSubtitleFontsDirClause();
     if (srtFilePath.toLowerCase().endsWith('.ass')) {
-      filters.push(`[${preSubLabel}]subtitles='${escapedSub}',format=yuv420p[vout]`);
+      filters.push(`[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause},format=yuv420p[vout]`);
     } else {
       const fontSize = Math.max(14, Math.min(72, request.subtitleFontSize || 24));
       const marginV = request.aspect === '9:16' ? 140 : 48;
-      const style = `FontName=Tahoma,FontSize=${fontSize},MarginV=${marginV},Outline=2,Shadow=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000`;
+      const fontName = resolveSubtitleFontName();
+      const style = `FontName=${fontName},FontSize=${fontSize},MarginV=${marginV},Outline=2,Shadow=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000`;
       filters.push(
-        `[${preSubLabel}]subtitles='${escapedSub}':force_style='${style}',format=yuv420p[vout]`
+        `[${preSubLabel}]subtitles='${escapedSub}'${fontsDirClause}:force_style='${style}',format=yuv420p[vout]`
       );
     }
   } else {
@@ -690,7 +718,8 @@ export async function renderProjectVideo(
           request.subtitles,
           request.aspect,
           request.resolution,
-          request.subtitleFontSize
+          request.subtitleFontSize,
+          resolveSubtitleFontName()
         );
         tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'thai-edit-ass-'));
         srtFilePath = path.join(tempDir, 'subtitles.ass');
@@ -1046,10 +1075,14 @@ export async function renderPreviewSnapshot(
         activeCues,
         request.aspect,
         previewTier,
-        request.subtitleFontSize
+        request.subtitleFontSize,
+        resolveSubtitleFontName()
       );
       await fs.writeFile(assPath, assContent, 'utf8');
-      filters.push(`[${preSubLabel}]subtitles='${escapeFilterPath(assPath)}',format=yuv420p[vout]`);
+      const fontsDirClause = resolveSubtitleFontsDirClause();
+      filters.push(
+        `[${preSubLabel}]subtitles='${escapeFilterPath(assPath)}'${fontsDirClause},format=yuv420p[vout]`
+      );
     } else {
       filters.push(`[${preSubLabel}]format=yuv420p[vout]`);
     }

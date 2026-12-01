@@ -263,13 +263,15 @@ export function generateAssContent(
   cues: SubtitleCue[],
   aspect: AspectPreset,
   resolution: ResolutionTier,
-  fontSizeSetting: number
+  fontSizeSetting: number,
+  fontName = 'Tahoma'
 ): string {
   const metrics = getSubtitleMetrics(aspect, resolution, fontSizeSetting);
   const sorted = [...cues]
     .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec)
     .sort((a, b) => a.startSec - b.startSec);
 
+  const safeFont = fontName.replace(/[,:\r\n]/g, '').trim() || 'Tahoma';
   const outline = Math.max(2, Math.round(metrics.pixelFontSize * 0.08));
   const header = [
     '[Script Info]',
@@ -281,7 +283,7 @@ export function generateAssContent(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,Tahoma,${metrics.pixelFontSize},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,${outline},1,2,${metrics.marginH},${metrics.marginH},${metrics.marginV},1`,
+    `Style: Default,${safeFont},${metrics.pixelFontSize},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,${outline},1,2,${metrics.marginH},${metrics.marginH},${metrics.marginV},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',

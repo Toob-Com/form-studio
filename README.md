@@ -33,5 +33,38 @@ npm run dev
 ```bash
 npm run typecheck      # ตรวจ TypeScript ทั้ง Frontend และ Electron
 npm test               # รันชุดทดสอบ (รวมเทสต์เรนเดอร์ FFmpeg จริง)
+npm run build:web      # สร้างชุดไฟล์เว็บ Production (dist/ + dist-electron/)
+npm run start:web      # รัน Production Web Server (server.js)
 npm run build          # สร้างตัวติดตั้ง Windows (.exe / Portable) ด้วย electron-builder
 ```
+
+## การ Deploy บน Plesk (Node.js + GitHub)
+
+1. **ตั้งค่า Node.js ใน Plesk** (`Websites & Domains` → **Node.js**):
+   - **Node.js Version**: `20 LTS` / `22` / `24`
+   - **Application Mode**: `production`
+   - **Application Startup File**: `server.js`
+   - **Custom environment variables**:
+     - `GEMINI_API_KEY` = คีย์ Google Gemini ของคุณ
+     - `ELECTRON_SKIP_BINARY_DOWNLOAD` = `1`
+     - `NODE_ENV` = `production`
+     - *(ตัวเลือกเพิ่มเติม)* `MAX_UPLOAD_MB=500`, `TEMP_FILE_TTL_HOURS=12`, `SUBTITLE_FONT_NAME=Noto Sans Thai`
+2. **Additional deployment actions ในหน้า Git ของ Plesk**:
+   ```bash
+   export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+   npm ci
+   npm run build:web
+   mkdir -p tmp && touch tmp/restart.txt
+   ```
+3. **Apache & nginx Settings → Additional nginx directives** (รองรับอัปโหลดไฟล์วิดีโอใหญ่และการเรนเดอร์):
+   ```nginx
+   client_max_body_size 500M;
+   proxy_read_timeout 300s;
+   proxy_send_timeout 300s;
+   ```
+4. **ฟอนต์ภาษาไทยสำหรับซับไตเติลบน Linux (รันครั้งเดียวทาง SSH)**:
+   ```bash
+   sudo apt update && sudo apt install -y fonts-thai-tlwg fonts-noto-core fontconfig && fc-cache -fv
+   ```
+   *(หรือวางไฟล์ฟอนต์ `.ttf` ในโฟลเดอร์ `fonts/` ภายในโปรเจกต์ ระบบจะโหลดผ่าน `fontsdir` อัตโนมัติ)*
+

@@ -27,7 +27,7 @@ export const StatusBar: React.FC = () => {
           {isElectron
             ? 'พร้อมทำงาน (แอป Desktop)'
             : hasBackend
-              ? 'พร้อมทำงาน (FORM Studio Local)'
+              ? 'พร้อมทำงาน (FORM Studio Web)'
               : 'โหมดตัวอย่าง'}
         </span>
         <span className="nle-status-sep">|</span>

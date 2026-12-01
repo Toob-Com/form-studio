@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "main": "dist-electron/electron/main.js",
   "scripts": {
-    "start": "npm run dev",
+    "start": "node server.js",
+    "start:web": "node server.js",
     "build:electron": "tsc -p tsconfig.electron.json",
+    "build:web": "vite build && tsc -p tsconfig.electron.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "dev": "npm run build:electron && concurrently -k \"npm run watch -- --bypass-lock\" \"npx wait-on http://localhost:5173 && npm run electron\"",

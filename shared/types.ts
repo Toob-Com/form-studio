@@ -230,6 +230,7 @@ export interface AiSettings {
   maskedApiKey: string;
   apiKeySource: 'settings' | 'env' | 'none';
   defaultModel: GeminiModelId;
+  readOnlyOnServer?: boolean;
 }
 
 export interface SavedProjectData {

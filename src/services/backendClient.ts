@@ -25,8 +25,19 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+function isHttpOrigin(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+  );
+}
+
+function hasWebApi(): boolean {
+  return Boolean(import.meta.env.DEV) || isHttpOrigin();
+}
+
 export function isBackendAvailable(): boolean {
-  return Boolean(window.ttmApi) || import.meta.env.DEV;
+  return Boolean(window.ttmApi) || hasWebApi();
 }
 
 export function isElectronRuntime(): boolean {
@@ -35,7 +46,7 @@ export function isElectronRuntime(): boolean {
 
 export async function getAiSettings(): Promise<AiSettings | null> {
   if (window.ttmApi) return window.ttmApi.getAiSettings();
-  if (import.meta.env.DEV) return apiJson<AiSettings>('/api/ai/settings');
+  if (hasWebApi()) return apiJson<AiSettings>('/api/ai/settings');
   return null;
 }
 
@@ -44,7 +55,7 @@ export async function saveAiSettings(input: {
   defaultModel?: GeminiModelId;
 }): Promise<AiSettings> {
   if (window.ttmApi) return window.ttmApi.saveAiSettings(input);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<AiSettings>('/api/ai/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -107,42 +118,42 @@ export async function generateAiEditPlan(
   request: AiGeneratePlanRequest
 ): Promise<AiEditPlan> {
   if (window.ttmApi) return window.ttmApi.generateAiEditPlan(request);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<AiEditPlan>('/api/ai/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
   }
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export async function transcribeSubtitles(
   request: AiTranscribeRequest
 ): Promise<SubtitleCue[]> {
   if (window.ttmApi) return window.ttmApi.transcribeSubtitles(request);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<SubtitleCue[]>('/api/ai/transcribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
   }
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export async function analyzeMusicBeats(
   request: AiAnalyzeMusicRequest
 ): Promise<AiMusicAnalysis> {
   if (window.ttmApi) return window.ttmApi.analyzeMusicBeats(request);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<AiMusicAnalysis>('/api/ai/analyze-music', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
   }
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export async function askAiCopilot(payload: {
@@ -151,7 +162,7 @@ export async function askAiCopilot(payload: {
   model: GeminiModelId;
 }): Promise<string> {
   if (window.ttmApi) return window.ttmApi.askAiCopilot(payload);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     const res = await apiJson<{ answer: string }>('/api/ai/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -159,7 +170,7 @@ export async function askAiCopilot(payload: {
     });
     return res.answer;
   }
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export type ClientExportResult = ExportResult & { downloadUrl?: string };
@@ -184,7 +195,7 @@ export async function runExport(
     }
   }
 
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     const { jobId } = await apiJson<{ jobId: string }>('/api/export/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -222,14 +233,14 @@ export async function runExport(
     return null;
   }
 
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export async function renderPreviewSnapshot(
   request: PreviewSnapshotRequest
 ): Promise<{ dataUrl: string; width: number; height: number }> {
   if (window.ttmApi) return window.ttmApi.renderPreviewSnapshot(request);
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<{ dataUrl: string; width: number; height: number }>(
       '/api/preview/snapshot',
       {
@@ -239,7 +250,7 @@ export async function renderPreviewSnapshot(
       }
     );
   }
-  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }
 
 export async function resolveProjectData(data: SavedProjectData): Promise<{
@@ -250,7 +261,7 @@ export async function resolveProjectData(data: SavedProjectData): Promise<{
   if (window.ttmApi) {
     return window.ttmApi.resolveProjectData(data);
   }
-  if (import.meta.env.DEV) {
+  if (hasWebApi()) {
     return apiJson<{
       data: SavedProjectData;
       assets: MediaAsset[];

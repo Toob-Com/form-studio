@@ -31,14 +31,81 @@ import {
 interface ExportJobState {
   status: 'running' | 'done' | 'error' | 'cancelled';
   progress: ExportProgress;
+  createdAt: number;
   result?: ExportResult & { downloadUrl: string };
   error?: string;
   cancel?: () => void;
 }
 
-function getDevUserDataDir(): string {
+export interface WebApiBridgeOptions {
+  isProductionServer?: boolean;
+}
+
+function getDevUserDataDir(workDir: string, isProductionServer: boolean): string {
+  if (process.env.FORM_DATA_DIR) return path.resolve(process.env.FORM_DATA_DIR);
+  if (isProductionServer) return path.join(workDir, 'settings');
   const appData = process.env.APPDATA || path.join(os.homedir(), '.config');
   return path.join(appData, 'thai-edit-ai');
+}
+
+function isPathInsideDir(candidatePath: string, rootDir: string): boolean {
+  const resolvedCandidate = path.resolve(candidatePath);
+  const resolvedRoot = path.resolve(rootDir);
+  if (process.platform === 'win32') {
+    const a = resolvedCandidate.toLowerCase();
+    const b = resolvedRoot.toLowerCase();
+    return a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+  }
+  return resolvedCandidate.startsWith(
+    resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep
+  );
+}
+
+class HttpError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+async function saveStreamWithLimit(
+  req: IncomingMessage,
+  destPath: string,
+  maxBytes: number
+): Promise<void> {
+  let received = 0;
+  await new Promise<void>((resolve, reject) => {
+    const out = fs.createWriteStream(destPath);
+    let aborted = false;
+
+    const fail = (err: Error) => {
+      if (aborted) return;
+      aborted = true;
+      out.destroy();
+      void fsp.unlink(destPath).catch(() => {});
+      reject(err);
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > maxBytes) {
+        req.pause();
+        fail(
+          new HttpError(
+            413,
+            `ไฟล์มีขนาดเกินกำหนด (สูงสุด ${Math.round(maxBytes / (1024 * 1024))} MB)`
+          )
+        );
+      }
+    });
+    req.on('error', (err) => fail(err));
+    out.on('error', (err) => fail(err));
+    out.on('finish', () => {
+      if (!aborted) resolve();
+    });
+    req.pipe(out);
+  });
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -121,35 +188,105 @@ async function streamFileWithRanges(
   fs.createReadStream(filePath).pipe(res);
 }
 
-export function createDevApiMiddleware(projectRoot: string) {
-  dotenv.config({ path: path.join(projectRoot, '.env'), override: true });
+export function createDevApiMiddleware(
+  projectRoot: string,
+  options: WebApiBridgeOptions = {}
+) {
+  const isProd = Boolean(options.isProductionServer);
+  dotenv.config({ path: path.join(projectRoot, '.env'), override: !isProd });
 
-  const settingsStore = new SettingsStore(getDevUserDataDir());
-  const aiService = new AiService(settingsStore);
-
-  const workDir = path.join(os.tmpdir(), 'thai-edit-web-bridge');
+  const workDir = process.env.FORM_WORK_DIR
+    ? path.resolve(process.env.FORM_WORK_DIR)
+    : path.join(os.tmpdir(), 'thai-edit-web-bridge');
   const uploadDir = path.join(workDir, 'uploads');
   const exportDir = path.join(workDir, 'exports');
 
+  const maxUploadMb = Math.max(20, Number(process.env.MAX_UPLOAD_MB) || 500);
+  const maxUploadBytes = maxUploadMb * 1024 * 1024;
+  const ttlHours = Math.max(1, Number(process.env.TEMP_FILE_TTL_HOURS) || 12);
+  const ttlMs = ttlHours * 60 * 60 * 1000;
+
+  const settingsStore = new SettingsStore(getDevUserDataDir(workDir, isProd));
+  const aiService = new AiService(settingsStore);
+
   const uploadedMedia = new Map<string, string>();
-  const exportFiles = new Map<string, { filePath: string; fileName: string }>();
+  const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
   const exportJobs = new Map<string, ExportJobState>();
+
+  // Periodic temp-file cleanup so long-running web servers don't fill disk
+  const cleanupTempDir = async (dir: string) => {
+    try {
+      const entries = await fsp.readdir(dir);
+      const now = Date.now();
+      for (const name of entries) {
+        const full = path.join(dir, name);
+        try {
+          const st = await fsp.stat(full);
+          if (now - st.mtimeMs > ttlMs) {
+            await fsp.unlink(full).catch(() => {});
+          }
+        } catch {
+          // ignore race
+        }
+      }
+    } catch {
+      // dir may not exist yet
+    }
+  };
+
+  const cleanupTimer = setInterval(() => {
+    void cleanupTempDir(uploadDir);
+    void cleanupTempDir(exportDir);
+    const now = Date.now();
+    for (const [id, job] of exportJobs.entries()) {
+      if (job.status !== 'running' && now - job.createdAt > 2 * 60 * 60 * 1000) {
+        exportJobs.delete(id);
+      }
+    }
+    for (const [id, item] of exportFiles.entries()) {
+      if (now - item.createdAt > ttlMs) {
+        exportFiles.delete(id);
+      }
+    }
+  }, 30 * 60 * 1000);
+  cleanupTimer.unref?.();
+
+  const assertServerAllowedPath = (filePath: string, label: string): string => {
+    const resolved = path.resolve(filePath);
+    if (isProd && !isPathInsideDir(resolved, uploadDir)) {
+      throw new HttpError(403, `ไม่อนุญาตให้เข้าถึงไฟล์${label}นอกพื้นที่อัปโหลดของเซิร์ฟเวอร์`);
+    }
+    return resolved;
+  };
 
   const mapClipPathsToServer = (clips: TimelineClip[]): TimelineClip[] =>
     clips.map((clip) => {
       const mapped = uploadedMedia.get(clip.assetId);
-      return mapped ? { ...clip, path: mapped } : clip;
+      const target = mapped ?? clip.path;
+      return { ...clip, path: assertServerAllowedPath(target, 'คลิป') };
     });
 
   const mapOverlayPathsToServer = (overlays?: ImageOverlay[]): ImageOverlay[] =>
     (overlays ?? []).map((ov) => {
+      let target = ov.path;
       if (ov.mediaUrl?.startsWith('/api/media/stream/')) {
         const mediaId = ov.mediaUrl.slice('/api/media/stream/'.length);
         const mapped = uploadedMedia.get(mediaId);
-        if (mapped) return { ...ov, path: mapped };
+        if (mapped) target = mapped;
       }
-      return ov;
+      return { ...ov, path: assertServerAllowedPath(target, 'ภาพซ้อน') };
     });
+
+  const mapBgmToServer = (bgm: ExportRequest['bgm']): ExportRequest['bgm'] => {
+    if (!bgm?.path) return bgm;
+    let target = bgm.path;
+    if (bgm.mediaUrl?.startsWith('/api/media/stream/')) {
+      const mediaId = bgm.mediaUrl.slice('/api/media/stream/'.length);
+      const mapped = uploadedMedia.get(mediaId);
+      if (mapped) target = mapped;
+    }
+    return { ...bgm, path: assertServerAllowedPath(target, 'เพลงประกอบ') };
+  };
 
   return async function devApiMiddleware(
     req: IncomingMessage,
@@ -166,13 +303,44 @@ export function createDevApiMiddleware(projectRoot: string) {
     const pathname = parsedUrl.pathname;
 
     try {
+      if (req.method === 'GET' && pathname === '/api/health') {
+        const pub = await settingsStore.getPublicSettings();
+        sendJson(res, 200, {
+          ok: true,
+          mode: isProd ? 'production-web' : 'dev-bridge',
+          hasApiKey: pub.hasApiKey,
+          maxUploadMb,
+        });
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/ai/settings') {
-        dotenv.config({ path: path.join(projectRoot, '.env'), override: true });
-        sendJson(res, 200, await settingsStore.getPublicSettings());
+        if (!isProd) {
+          dotenv.config({ path: path.join(projectRoot, '.env'), override: true });
+        }
+        const pub = await settingsStore.getPublicSettings();
+        if (isProd) {
+          sendJson(res, 200, {
+            hasApiKey: pub.hasApiKey,
+            maskedApiKey: pub.hasApiKey ? 'ตั้งค่าไว้บนเซิร์ฟเวอร์ (Plesk Env)' : '',
+            apiKeySource: pub.hasApiKey ? 'env' : 'none',
+            defaultModel: pub.defaultModel,
+            readOnlyOnServer: true,
+          });
+          return;
+        }
+        sendJson(res, 200, pub);
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/ai/settings') {
+        if (isProd) {
+          sendJson(res, 403, {
+            error:
+              'ในโหมดเว็บเซิร์ฟเวอร์ API Key ถูกจัดการผ่าน Environment Variables บน Plesk เท่านั้น',
+          });
+          return;
+        }
         const body = await readJsonBody<{ apiKey?: string; defaultModel?: GeminiModelId }>(req);
         sendJson(res, 200, await settingsStore.saveSettings(body));
         return;
@@ -189,13 +357,7 @@ export function createDevApiMiddleware(projectRoot: string) {
         const uploadId = crypto.randomUUID();
         const savedPath = path.join(uploadDir, `${uploadId}${safeExt}`);
 
-        await new Promise<void>((resolve, reject) => {
-          const out = fs.createWriteStream(savedPath);
-          req.pipe(out);
-          out.on('finish', resolve);
-          out.on('error', reject);
-          req.on('error', reject);
-        });
+        await saveStreamWithLimit(req, savedPath, maxUploadBytes);
 
         const asset: MediaAsset = await probeMediaFile(savedPath);
         asset.id = uploadId;
@@ -218,13 +380,7 @@ export function createDevApiMiddleware(projectRoot: string) {
         const uploadId = crypto.randomUUID();
         const savedPath = path.join(uploadDir, `${uploadId}${safeExt}`);
 
-        await new Promise<void>((resolve, reject) => {
-          const out = fs.createWriteStream(savedPath);
-          req.pipe(out);
-          out.on('finish', resolve);
-          out.on('error', reject);
-          req.on('error', reject);
-        });
+        await saveStreamWithLimit(req, savedPath, maxUploadBytes);
 
         uploadedMedia.set(uploadId, savedPath);
         const probed = await probeAudioFile(savedPath);
@@ -248,13 +404,7 @@ export function createDevApiMiddleware(projectRoot: string) {
         const uploadId = crypto.randomUUID();
         const savedPath = path.join(uploadDir, `${uploadId}${safeExt}`);
 
-        await new Promise<void>((resolve, reject) => {
-          const out = fs.createWriteStream(savedPath);
-          req.pipe(out);
-          out.on('finish', resolve);
-          out.on('error', reject);
-          req.on('error', reject);
-        });
+        await saveStreamWithLimit(req, savedPath, maxUploadBytes);
 
         uploadedMedia.set(uploadId, savedPath);
         sendJson(res, 200, {
@@ -300,6 +450,7 @@ export function createDevApiMiddleware(projectRoot: string) {
         const body = await readJsonBody<AiAnalyzeMusicRequest>(req);
         const analysis = await aiService.analyzeMusicBeats({
           ...body,
+          audioPath: assertServerAllowedPath(body.audioPath, 'เพลง'),
           clips: mapClipPathsToServer(body.clips),
         });
         sendJson(res, 200, analysis);
@@ -331,6 +482,10 @@ export function createDevApiMiddleware(projectRoot: string) {
 
         for (const clip of data.clips ?? []) {
           const resolved = path.resolve(clip.path);
+          if (isProd && !isPathInsideDir(resolved, uploadDir)) {
+            missingFiles.push(clip.name || 'ไฟล์สื่อภายนอก');
+            continue;
+          }
           try {
             const probed = await probeMediaFile(resolved);
             const id = crypto.randomUUID();
@@ -354,20 +509,25 @@ export function createDevApiMiddleware(projectRoot: string) {
         let resolvedBgm = data.bgm;
         if (resolvedBgm?.path) {
           const bgmPath = path.resolve(resolvedBgm.path);
-          try {
-            await fsp.access(bgmPath);
-            const bgmId = crypto.randomUUID();
-            uploadedMedia.set(bgmId, bgmPath);
-            const probedAudio = await probeAudioFile(bgmPath);
-            resolvedBgm = {
-              ...resolvedBgm,
-              path: bgmPath,
-              mediaUrl: `/api/media/stream/${bgmId}`,
-              durationSec: probedAudio.durationSec || resolvedBgm.durationSec,
-            };
-          } catch {
-            missingFiles.push(resolvedBgm.name || resolvedBgm.path);
+          if (isProd && !isPathInsideDir(bgmPath, uploadDir)) {
+            missingFiles.push(resolvedBgm.name || 'ไฟล์เพลงภายนอก');
             resolvedBgm = null;
+          } else {
+            try {
+              await fsp.access(bgmPath);
+              const bgmId = crypto.randomUUID();
+              uploadedMedia.set(bgmId, bgmPath);
+              const probedAudio = await probeAudioFile(bgmPath);
+              resolvedBgm = {
+                ...resolvedBgm,
+                path: bgmPath,
+                mediaUrl: `/api/media/stream/${bgmId}`,
+                durationSec: probedAudio.durationSec || resolvedBgm.durationSec,
+              };
+            } catch {
+              missingFiles.push(resolvedBgm.name || resolvedBgm.path);
+              resolvedBgm = null;
+            }
           }
         }
 
@@ -375,6 +535,10 @@ export function createDevApiMiddleware(projectRoot: string) {
         for (const ov of data.overlays ?? []) {
           if (!ov?.path) continue;
           const ovPath = path.resolve(ov.path);
+          if (isProd && !isPathInsideDir(ovPath, uploadDir)) {
+            missingFiles.push(ov.name || 'ไฟล์ภาพซ้อนภายนอก');
+            continue;
+          }
           try {
             await fsp.access(ovPath);
             const ovId = crypto.randomUUID();
@@ -414,7 +578,7 @@ export function createDevApiMiddleware(projectRoot: string) {
           req
         );
         const jobId = crypto.randomUUID();
-        const fileName = (body.fileName || `thai-edit-${Date.now()}.mp4`).replace(
+        const fileName = (body.fileName || `form-studio-${Date.now()}.mp4`).replace(
           /[^\w\u0E00-\u0E7F.-]+/g,
           '_'
         );
@@ -422,6 +586,7 @@ export function createDevApiMiddleware(projectRoot: string) {
 
         const job: ExportJobState = {
           status: 'running',
+          createdAt: Date.now(),
           progress: { percent: 1, elapsedSec: 0, message: 'กำลังเริ่มต้นเรนเดอร์...' },
         };
         exportJobs.set(jobId, job);
@@ -430,6 +595,7 @@ export function createDevApiMiddleware(projectRoot: string) {
           ...body,
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
+          bgm: mapBgmToServer(body.bgm),
           outputPath: outPath,
         };
 
@@ -444,7 +610,11 @@ export function createDevApiMiddleware(projectRoot: string) {
         )
           .then((result) => {
             if (job.status === 'cancelled') return;
-            exportFiles.set(jobId, { filePath: result.outputPath, fileName });
+            exportFiles.set(jobId, {
+              filePath: result.outputPath,
+              fileName,
+              createdAt: Date.now(),
+            });
             job.status = 'done';
             job.result = {
               ...result,
@@ -505,7 +675,8 @@ export function createDevApiMiddleware(projectRoot: string) {
 
       sendJson(res, 404, { error: 'Unknown API endpoint' });
     } catch (err) {
-      sendJson(res, 500, { error: (err as Error).message });
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      sendJson(res, status, { error: (err as Error).message });
     }
   };
 }
