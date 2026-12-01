@@ -1,0 +1,249 @@
+export type MediaKind = 'video' | 'image';
+
+export type MediaOrientation = 'landscape' | 'portrait' | 'square';
+
+export interface MediaAsset {
+  id: string;
+  path: string;
+  name: string;
+  kind: MediaKind;
+  durationSec: number; // source video duration, or default duration (e.g. 4s) for images
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  rotation: number;
+  sizeBytes: number;
+  orientation: MediaOrientation;
+  mediaUrl: string;
+}
+
+export interface TimelineClip {
+  id: string;
+  assetId: string;
+  path: string;
+  name: string;
+  kind: MediaKind;
+  sourceDurationSec: number;
+  trimStartSec: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  muted?: boolean;
+  volume?: number; // 0.0 - 2.0 (default 1.0)
+  speed?: number; // 0.25 - 4.0 (default 1.0)
+  transitionIn?: TransitionType; // optional per-clip override entering this clip
+  transitionDurationSec?: number; // optional per-clip transition duration override
+  mediaUrl: string;
+  captionNote?: string;
+}
+
+export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
+export type ResolutionTier = '720p' | '1080p' | '4k';
+export type FitMode = 'pad-blur' | 'crop' | 'contain';
+export type TransitionType =
+  | 'cut'
+  | 'fade'
+  | 'fadeblack'
+  | 'wipeleft'
+  | 'smoothleft'
+  | 'slideleft'
+  | 'zoomin';
+export type EncodePreset = 'fast' | 'balanced' | 'high';
+
+export interface SubtitleCue {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface BgmOptions {
+  path: string;
+  name: string;
+  mediaUrl?: string;
+  durationSec?: number;
+  startSec?: number; // start offset inside BGM track in seconds
+  volume: number; // 0.0 - 1.0
+  duckSpeech: boolean;
+  loop: boolean;
+}
+
+export type OverlayPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'center'
+  | 'custom';
+
+export interface ImageOverlay {
+  id: string;
+  path: string;
+  name: string;
+  mediaUrl: string;
+  position: OverlayPosition;
+  scale: number; // 0.05 - 0.85 fraction of output video width
+  opacity: number; // 0.1 - 1.0
+  marginPct: number; // 0 - 20 percent of output video width
+  customX: number; // 0 - 100 percent when position === 'custom'
+  customY: number; // 0 - 100 percent when position === 'custom'
+  startSec: number | null; // null = start from 0s
+  endSec: number | null; // null = until end of video
+  enabled: boolean;
+}
+
+export interface ExportRequest {
+  clips: TimelineClip[];
+  aspect: AspectPreset;
+  resolution: ResolutionTier;
+  fitMode: FitMode;
+  fps: number;
+  globalSpeed?: number; // 0.5 - 2.5 master speed multiplier (default 1.0)
+  transition: TransitionType;
+  transitionDurationSec: number;
+  encodePreset: EncodePreset;
+  subtitles: SubtitleCue[];
+  burnSubtitles: boolean;
+  subtitleFontSize: number;
+  overlays?: ImageOverlay[];
+  bgm: BgmOptions | null;
+  outputPath: string;
+}
+
+export interface ExportProgress {
+  percent: number;
+  elapsedSec: number;
+  message: string;
+}
+
+export interface ExportResult {
+  outputPath: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+export interface PreviewSnapshotRequest {
+  clips: TimelineClip[];
+  aspect: AspectPreset;
+  resolution: ResolutionTier;
+  fitMode: FitMode;
+  globalSpeed?: number;
+  transition: TransitionType;
+  transitionDurationSec: number;
+  subtitles: SubtitleCue[];
+  burnSubtitles: boolean;
+  subtitleFontSize: number;
+  overlays?: ImageOverlay[];
+  timeSec: number;
+}
+
+export type GeminiModelId =
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-argon'
+  | 'gemini-3.5-flash-lite';
+
+export type EditingSkillId =
+  | 'tiktok-reels'
+  | 'product-review'
+  | 'vlog-montage'
+  | 'tutorial-16-9'
+  | 'custom';
+
+export interface AiPlanClipRecommendation {
+  clipIndex: number; // 1-based index from input list
+  clipName: string;
+  keep: boolean;
+  trimStartSec: number;
+  durationSec: number;
+  reason: string;
+}
+
+export interface AiEditPlan {
+  title: string;
+  hookLine: string;
+  summary: string;
+  recommendedAspect: AspectPreset;
+  recommendedFitMode: FitMode;
+  recommendedTransition: TransitionType;
+  musicMood: string;
+  clipPlan: AiPlanClipRecommendation[];
+  subtitles: Array<{
+    startSec: number;
+    endSec: number;
+    text: string;
+  }>;
+  rawNotes: string;
+}
+
+export interface AiGeneratePlanRequest {
+  clips: TimelineClip[];
+  goal: string;
+  skill: EditingSkillId;
+  targetAspect: AspectPreset;
+  language: 'th' | 'en';
+  model: GeminiModelId;
+  includeThumbnails: boolean;
+}
+
+export interface AiTranscribeRequest {
+  clips: TimelineClip[];
+  language: 'th' | 'en';
+  // Timeline context so transcribed cue timestamps match the edited timeline
+  globalSpeed?: number;
+  transition?: TransitionType;
+  transitionDurationSec?: number;
+}
+
+export interface AiMusicSegment {
+  label: string;
+  startSec: number;
+  endSec: number;
+  energy: 'low' | 'medium' | 'high';
+  reason: string;
+}
+
+export interface AiMusicAnalysis {
+  bpmEstimate: number;
+  mood: string;
+  summary: string;
+  recommendedSegments: AiMusicSegment[];
+  beatMarkersSec: number[];
+}
+
+export interface AiAnalyzeMusicRequest {
+  audioPath: string;
+  audioName: string;
+  videoDurationSec: number;
+  clips: TimelineClip[];
+  goal?: string;
+  model: GeminiModelId;
+  language: 'th' | 'en';
+}
+
+export interface AiSettings {
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  apiKeySource: 'settings' | 'env' | 'none';
+  defaultModel: GeminiModelId;
+}
+
+export interface SavedProjectData {
+  version: 1;
+  name: string;
+  aspect: AspectPreset;
+  resolution: ResolutionTier;
+  fitMode: FitMode;
+  fps: number;
+  globalSpeed?: number; // 0.5 - 2.5 master speed multiplier (default 1.0)
+  transition: TransitionType;
+  transitionDurationSec: number;
+  clips: TimelineClip[];
+  subtitles: SubtitleCue[];
+  overlays?: ImageOverlay[];
+  bgm: BgmOptions | null;
+}

@@ -1,0 +1,46 @@
+{
+  "name": "thai-edit-ai",
+  "version": "0.1.0",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "start": "npm run dev",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "dev": "npm run build:electron && concurrently -k \"npm run watch -- --bypass-lock\" \"npx wait-on http://localhost:5173 && npm run electron\"",
+    "watch": "vite",
+    "electron": "electron .",
+    "build": "npm run typecheck && vite build && npm run build:electron && electron-builder"
+  },
+  "dependencies": {
+    "@google-cloud/speech": "^8.2.1",
+    "@google-cloud/video-intelligence": "^7.2.0",
+    "@google/genai": "^3.6.1",
+    "@vitejs/plugin-react": "^6.3.0",
+    "dotenv": "^18.0.10",
+    "ffmpeg-static": "^5",
+    "ffprobe-static": "^3.1.0",
+    "i18next": "^27.2.10",
+    "react": "^18",
+    "react-dom": "^18",
+    "react-i18next": "^13",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "concurrently": "^8",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
+    "wait-on": "^9.5.1"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true,
+    "ffmpeg-static@5.3.0": true,
+    "protobufjs@7.6.6": true
+  }
+}

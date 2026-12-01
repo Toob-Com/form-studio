@@ -1,0 +1,745 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ImageOverlay } from '../../shared/types';
+import { FIT_MODE_THAI, PLATFORM_PRESETS } from '../../shared/labels';
+import {
+  analyzeSubtitleCue,
+  getSubtitleMetrics,
+  wrapSubtitleText,
+} from '../../shared/subtitleUtils';
+import {
+  computeTimelineSegments,
+  resolveTimelinePosition,
+} from '../../shared/timelineUtils';
+import { useProject } from '../context/ProjectContext';
+import * as backend from '../services/backendClient';
+
+function formatTimecode(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const mins = Math.floor(clamped / 60);
+  const secs = Math.floor(clamped % 60);
+  const tenths = Math.floor((clamped % 1) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
+function getOverlayPreviewStyle(
+  ov: ImageOverlay,
+  frameWidth: number
+): React.CSSProperties {
+  const marginPx = Math.round(frameWidth * ((ov.marginPct ?? 4) / 100));
+  const base: React.CSSProperties = {
+    width: `${(ov.scale * 100).toFixed(2)}%`,
+    height: 'auto',
+    opacity: ov.opacity,
+  };
+
+  switch (ov.position) {
+    case 'top-left':
+      return { ...base, left: `${marginPx}px`, top: `${marginPx}px` };
+    case 'top-right':
+      return { ...base, right: `${marginPx}px`, top: `${marginPx}px` };
+    case 'bottom-left':
+      return { ...base, left: `${marginPx}px`, bottom: `${marginPx}px` };
+    case 'bottom-right':
+      return { ...base, right: `${marginPx}px`, bottom: `${marginPx}px` };
+    case 'center':
+      return { ...base, left: '50%', top: '50%', transform: 'translate(-50%, -50%)' };
+    case 'custom':
+      return {
+        ...base,
+        left: `${ov.customX}%`,
+        top: `${ov.customY}%`,
+        transform: `translate(-${ov.customX}%, -${ov.customY}%)`,
+      };
+    default:
+      return { ...base, right: `${marginPx}px`, top: `${marginPx}px` };
+  }
+}
+
+export const PreviewPlayer: React.FC = () => {
+  const {
+    isElectron,
+    hasBackend,
+    clips,
+    aspect,
+    resolution,
+    fitMode,
+    globalSpeed,
+    transition,
+    transitionDurationSec,
+    subtitles,
+    burnSubtitles,
+    subtitleFontSize,
+    overlays,
+    bgm,
+    playheadSec,
+    setPlayheadSec,
+    isPlaying,
+    setIsPlaying,
+    setSelectedClipId,
+    importFromDialog,
+    importFiles,
+    applyPlatformPreset,
+    hasRecoveryDraft,
+    recoveryDraftName,
+    restoreDraft,
+  } = useProject();
+
+  const [previewMuted, setPreviewMuted] = useState(false);
+  const [showSafeZone, setShowSafeZone] = useState(true);
+  const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
+  const [snapshotInfo, setSnapshotInfo] = useState<string>('');
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
+
+  const frameRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const prevVideoRef = useRef<HTMLVideoElement>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement>(null);
+  const quickUploadRef = useRef<HTMLInputElement>(null);
+  const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
+    width: 191,
+    height: 340,
+  });
+
+  const { segments, totalDurationSec } = useMemo(
+    () => computeTimelineSegments(clips, transition, transitionDurationSec, globalSpeed),
+    [clips, transition, transitionDurationSec, globalSpeed]
+  );
+
+  const pos = useMemo(
+    () => resolveTimelinePosition(segments, playheadSec),
+    [segments, playheadSec]
+  );
+
+  const subMetrics = useMemo(
+    () => getSubtitleMetrics(aspect, resolution, subtitleFontSize),
+    [aspect, resolution, subtitleFontSize]
+  );
+
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+          setFrameSize({
+            width: entry.contentRect.width,
+            height: entry.contentRect.height,
+          });
+        }
+      }
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [aspect, clips.length]);
+
+  useEffect(() => {
+    setSnapshotUrl(null);
+    setSnapshotInfo('');
+    setSnapshotError('');
+  }, [
+    playheadSec,
+    aspect,
+    resolution,
+    fitMode,
+    globalSpeed,
+    transition,
+    subtitleFontSize,
+    burnSubtitles,
+    clips,
+    subtitles,
+    overlays,
+  ]);
+
+  useEffect(() => {
+    if (!isPlaying || totalDurationSec <= 0) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      setPlayheadSec((prev) => {
+        const next = prev + dt;
+        if (next >= totalDurationSec) {
+          setIsPlaying(false);
+          return totalDurationSec;
+        }
+        return Number(next.toFixed(3));
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, totalDurationSec, setPlayheadSec, setIsPlaying]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !pos || pos.activeSegment.clip.kind !== 'video') return;
+
+    const targetRate = Math.max(0.25, Math.min(4.0, pos.activeSegment.effectiveSpeed || 1));
+    if (Math.abs(video.playbackRate - targetRate) > 0.01) {
+      try {
+        video.playbackRate = targetRate;
+      } catch {
+        // Ignore unsupported playbackRate
+      }
+    }
+
+    const clipVol = Math.max(0, Math.min(1, pos.activeSegment.clip.volume ?? 1));
+    video.volume = previewMuted || pos.activeSegment.clip.muted ? 0 : clipVol;
+
+    const targetTime = pos.sourceSeekSec;
+    if (Math.abs(video.currentTime - targetTime) > 0.28) {
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        // Ignore seek before metadata ready
+      }
+    }
+
+    if (isPlaying) {
+      if (video.paused) {
+        void video.play().catch(() => {});
+      }
+    } else if (!video.paused) {
+      video.pause();
+    }
+  }, [pos, isPlaying, previewMuted]);
+
+  // Keep previous clip's video element aligned during crossfade overlaps
+  useEffect(() => {
+    const prevVideo = prevVideoRef.current;
+    if (!prevVideo || !pos?.previousSegment || pos.previousSegment.clip.kind !== 'video') return;
+    const seekSec = pos.previousSourceSeekSec ?? 0;
+    if (Math.abs(prevVideo.currentTime - seekSec) > 0.25) {
+      try {
+        prevVideo.currentTime = seekSec;
+      } catch {
+        // Ignore seek before metadata ready
+      }
+    }
+  }, [pos]);
+
+  // Synchronize BGM audio playback with timeline playhead
+  useEffect(() => {
+    const audio = bgmAudioRef.current;
+    if (!audio) return;
+
+    if (!bgm?.mediaUrl || clips.length === 0) {
+      if (!audio.paused) audio.pause();
+      return;
+    }
+
+    const startOffset = Math.max(0, Number(bgm.startSec ?? 0) || 0);
+    const rawTarget = startOffset + playheadSec;
+    const dur =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : bgm.durationSec && bgm.durationSec > 0
+          ? bgm.durationSec
+          : 0;
+
+    let targetTime = rawTarget;
+    if (dur > 0) {
+      if (bgm.loop) {
+        targetTime = rawTarget % dur;
+      } else if (rawTarget >= dur) {
+        if (!audio.paused) audio.pause();
+        return;
+      }
+    }
+
+    // Apply ducking preview approximation when active clip has unmuted audio
+    const clipSpeaks = Boolean(
+      pos?.activeSegment.clip.kind === 'video' &&
+        pos.activeSegment.clip.hasAudio &&
+        !pos.activeSegment.clip.muted
+    );
+    const baseVol = Math.max(0, Math.min(1, bgm.volume ?? 0.35));
+    const effectiveVol = previewMuted ? 0 : bgm.duckSpeech && clipSpeaks ? baseVol * 0.45 : baseVol;
+    audio.volume = effectiveVol;
+
+    if (Math.abs(audio.currentTime - targetTime) > 0.3) {
+      try {
+        audio.currentTime = targetTime;
+      } catch {
+        // Ignore seek before audio metadata loads
+      }
+    }
+
+    if (isPlaying) {
+      if (audio.paused) {
+        void audio.play().catch(() => {});
+      }
+    } else if (!audio.paused) {
+      audio.pause();
+    }
+  }, [bgm, clips.length, isPlaying, playheadSec, previewMuted, pos]);
+
+  useEffect(() => {
+    if (pos) {
+      setSelectedClipId(pos.activeSegment.clip.id);
+    }
+  }, [pos?.activeSegment.clip.id, setSelectedClipId]);
+
+  const activeCues = useMemo(() => {
+    if (!burnSubtitles) return [];
+    return subtitles.filter(
+      (c) =>
+        c.text.trim().length > 0 &&
+        c.startSec <= playheadSec + 0.01 &&
+        c.endSec >= playheadSec - 0.01
+    );
+  }, [burnSubtitles, subtitles, playheadSec]);
+
+  const activeOverlays = useMemo(
+    () =>
+      overlays.filter(
+        (ov) =>
+          ov.enabled &&
+          Boolean(ov.mediaUrl) &&
+          (ov.startSec === null || playheadSec >= ov.startSec - 0.02) &&
+          (ov.endSec === null || playheadSec <= ov.endSec + 0.02)
+      ),
+    [overlays, playheadSec]
+  );
+
+  const activeAnalyses = useMemo(
+    () =>
+      activeCues.map((c) => ({
+        cue: c,
+        analysis: analyzeSubtitleCue(
+          c,
+          aspect,
+          resolution,
+          subtitleFontSize,
+          totalDurationSec
+        ),
+      })),
+    [activeCues, aspect, resolution, subtitleFontSize, totalDurationSec]
+  );
+
+  const scaleX = frameSize.width / subMetrics.targetWidth;
+  const scaleY = frameSize.height / subMetrics.targetHeight;
+  const scaledFontPx = Math.max(9, subMetrics.pixelFontSize * scaleX);
+  const scaledMarginH = Math.max(6, subMetrics.marginH * scaleX);
+  const scaledMarginV = Math.max(8, subMetrics.marginV * scaleY);
+
+  const togglePlay = () => {
+    if (totalDurationSec <= 0) return;
+    const willPlay = !isPlaying;
+    if (willPlay && playheadSec >= totalDurationSec - 0.05) {
+      setPlayheadSec(0);
+    }
+    setSnapshotUrl(null);
+    if (willPlay && bgm?.mediaUrl && bgmAudioRef.current) {
+      const audio = bgmAudioRef.current;
+      const startPos = (bgm.startSec ?? 0) + (playheadSec >= totalDurationSec - 0.05 ? 0 : playheadSec);
+      try {
+        audio.currentTime = startPos;
+      } catch {
+        // ignore if metadata not ready yet
+      }
+      audio.volume = previewMuted ? 0 : Math.max(0, Math.min(1, bgm.volume ?? 0.35));
+      void audio.play().catch(() => {});
+    }
+    setIsPlaying(willPlay);
+  };
+
+  const handleRenderSnapshot = async () => {
+    if (!hasBackend || clips.length === 0) return;
+    setIsPlaying(false);
+    setSnapshotLoading(true);
+    setSnapshotError('');
+    try {
+      const snap = await backend.renderPreviewSnapshot({
+        clips,
+        aspect,
+        resolution,
+        fitMode,
+        globalSpeed,
+        transition,
+        transitionDurationSec,
+        subtitles,
+        burnSubtitles,
+        subtitleFontSize,
+        overlays,
+        timeSec: playheadSec,
+      });
+      setSnapshotUrl(snap.dataUrl);
+      setSnapshotInfo(`FFmpeg จริง ${snap.width}×${snap.height} @ ${playheadSec.toFixed(1)}s`);
+    } catch (err) {
+      setSnapshotError((err as Error).message);
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
+
+  const activeClip = pos?.activeSegment.clip ?? null;
+  const prevClip = pos?.previousSegment?.clip ?? null;
+  const transProgress = pos?.transitionProgress ?? null;
+  const activeTransitionType = pos?.activeSegment.effectiveTransition ?? 'cut';
+  const blendOpacity =
+    transProgress === null
+      ? 1
+      : activeTransitionType === 'fadeblack'
+        ? Math.max(0, (transProgress - 0.5) * 2)
+        : transProgress;
+  const prevOpacity =
+    transProgress === null
+      ? 0
+      : activeTransitionType === 'fadeblack'
+        ? Math.max(0, 1 - transProgress * 2)
+        : 1 - transProgress;
+
+  return (
+    <section className="nle-dock-pane nle-monitor-pane" aria-labelledby="preview-heading">
+      {bgm?.mediaUrl && (
+        <audio
+          ref={bgmAudioRef}
+          src={bgm.mediaUrl}
+          loop={bgm.loop}
+          preload="auto"
+          aria-hidden="true"
+        />
+      )}
+      <div className="nle-pane-header">
+        <div className="nle-tb-group">
+          <h2 id="preview-heading">จอพรีวิวตัวอย่าง</h2>
+          <span className="nle-badge-subtle">
+            {aspect} • {FIT_MODE_THAI[fitMode]}
+          </span>
+        </div>
+
+        <div className="nle-tb-group">
+          <button
+            type="button"
+            className="nle-tool-btn"
+            aria-pressed={showSafeZone}
+            onClick={() => setShowSafeZone((s) => !s)}
+            title="แสดงกรอบขอบเขตปลอดภัย เพื่อไม่ให้ซับหรือโลโก้โดนปุ่มของ TikTok/Reels บัง"
+          >
+            ⊞ กรอบปลอดภัย
+          </button>
+          {snapshotUrl && (
+            <button
+              type="button"
+              className="nle-tool-btn"
+              onClick={() => setSnapshotUrl(null)}
+            >
+              กลับโหมดวิดีโอ
+            </button>
+          )}
+          <button
+            type="button"
+            className="nle-tool-btn"
+            disabled={snapshotLoading || !hasBackend || clips.length === 0}
+            onClick={() => void handleRenderSnapshot()}
+            title="เรนเดอร์ 1 เฟรมจริงจาก FFmpeg เพื่อตรวจซับและกรอบภาพ"
+          >
+            {snapshotLoading ? 'กำลังเรนเดอร์...' : '📸 ตรวจเฟรมจริง'}
+          </button>
+        </div>
+      </div>
+
+      <div className="nle-monitor-canvas">
+        {activeClip ? (
+          <div ref={frameRef} className="preview-frame" data-aspect={aspect}>
+            {snapshotUrl ? (
+              <img
+                className="preview-media fit-contain"
+                src={snapshotUrl}
+                alt="ภาพพรีวิวเรนเดอร์จริงจาก FFmpeg"
+              />
+            ) : (
+              <>
+                {fitMode === 'pad-blur' &&
+                  (activeClip.kind === 'image' ? (
+                    <img
+                      className="preview-media-bg"
+                      src={activeClip.mediaUrl}
+                      alt=""
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <video
+                      className="preview-media-bg"
+                      src={activeClip.mediaUrl}
+                      muted
+                      aria-hidden="true"
+                    />
+                  ))}
+
+                {prevClip && prevOpacity > 0.01 &&
+                  (prevClip.kind === 'image' ? (
+                    <img
+                      className={`preview-media fit-${fitMode}`}
+                      src={prevClip.mediaUrl}
+                      alt=""
+                      aria-hidden="true"
+                      style={{ opacity: prevOpacity, zIndex: 1 }}
+                    />
+                  ) : (
+                    <video
+                      ref={prevVideoRef}
+                      key={`prev-${prevClip.id}`}
+                      className={`preview-media fit-${fitMode}`}
+                      src={prevClip.mediaUrl}
+                      muted
+                      playsInline
+                      aria-hidden="true"
+                      style={{ opacity: prevOpacity, zIndex: 1 }}
+                    />
+                  ))}
+
+                {activeClip.kind === 'image' ? (
+                  <img
+                    className={`preview-media fit-${fitMode}`}
+                    src={activeClip.mediaUrl}
+                    alt={activeClip.name}
+                    style={{ opacity: blendOpacity }}
+                  />
+                ) : (
+                  <video
+                    ref={videoRef}
+                    key={activeClip.id}
+                    className={`preview-media fit-${fitMode}`}
+                    src={activeClip.mediaUrl}
+                    muted={Boolean(activeClip.muted) || previewMuted}
+                    playsInline
+                    style={{ opacity: blendOpacity }}
+                  />
+                )}
+
+                {activeOverlays.map((ov) => (
+                  <img
+                    key={ov.id}
+                    className="preview-overlay-img"
+                    src={ov.mediaUrl}
+                    alt={ov.name}
+                    style={getOverlayPreviewStyle(ov, frameSize.width)}
+                  />
+                ))}
+
+                {showSafeZone && (
+                  <div
+                    className="preview-safe-guide"
+                    aria-hidden="true"
+                    style={{
+                      insetInline: `${scaledMarginH}px`,
+                      insetBlockStart: `${Math.max(8, scaledMarginV * 0.45)}px`,
+                      insetBlockEnd: `${scaledMarginV}px`,
+                    }}
+                  />
+                )}
+
+                {activeCues.length > 0 && (
+                  <div
+                    className="preview-subtitle-overlay"
+                    style={{
+                      fontSize: `${scaledFontPx.toFixed(1)}px`,
+                      paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                      insetBlockEnd: `${scaledMarginV.toFixed(1)}px`,
+                    }}
+                  >
+                    {activeCues
+                      .map((cue) =>
+                        wrapSubtitleText(cue.text, subMetrics.maxCharsPerLine).join('\n')
+                      )
+                      .join('\n')}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="nle-quickstart-card">
+            <div className="nle-qs-header">
+              <h3>เริ่มตัดต่อวิดีโอได้ทันทีใน 4 ขั้นตอนง่ายๆ</h3>
+              <p>เลือกแพลตฟอร์มที่ต้องการ แล้วเพิ่มวิดีโอหรือรูปภาพจากเครื่องได้เลย</p>
+            </div>
+
+            <div className="nle-qs-presets">
+              {PLATFORM_PRESETS.map((preset) => {
+                const isSelected =
+                  aspect === preset.aspect &&
+                  resolution === preset.resolution &&
+                  fitMode === preset.fitMode;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`nle-qs-preset-btn ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => applyPlatformPreset(preset)}
+                  >
+                    <span className="nle-qs-preset-icon" aria-hidden="true">
+                      {preset.icon}
+                    </span>
+                    <span className="nle-qs-preset-text">
+                      <strong>{preset.title}</strong>
+                      <span>{preset.subtitle}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="nle-qs-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!hasBackend}
+                onClick={() => {
+                  if (isElectron) {
+                    void importFromDialog();
+                  } else {
+                    quickUploadRef.current?.click();
+                  }
+                }}
+              >
+                + เลือกวิดีโอ / รูปภาพจากเครื่อง เพื่อเริ่มต้น
+              </button>
+              <input
+                ref={quickUploadRef}
+                type="file"
+                multiple
+                accept="video/*,image/*"
+                hidden
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void importFiles(Array.from(e.target.files));
+                    e.target.value = '';
+                  }
+                }}
+              />
+              {hasRecoveryDraft && (
+                <button
+                  type="button"
+                  className="nle-tool-btn is-recover"
+                  onClick={() => void restoreDraft()}
+                >
+                  ♻ เปิดงานล่าสุด ({recoveryDraftName})
+                </button>
+              )}
+            </div>
+
+            <div className="nle-qs-steps" aria-label="ขั้นตอนการตัดต่อ">
+              <span>① เพิ่มไฟล์สื่อ</span>
+              <span>→</span>
+              <span>② ให้ AI วางแผนหรือตัดแต่งเอง</span>
+              <span>→</span>
+              <span>③ ใส่โลโก้ เพลง และซับไทย</span>
+              <span>→</span>
+              <span>④ ส่งออก MP4</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {snapshotError && <div className="error-box nle-monitor-alert">{snapshotError}</div>}
+
+      {activeAnalyses.some((item) => item.analysis.status === 'warn') && (
+        <div className="error-box nle-monitor-alert" role="status">
+          <strong>คำเตือนซับ ณ {playheadSec.toFixed(1)}s:</strong>{' '}
+          {activeAnalyses.flatMap((item) => item.analysis.warnings).join(' • ')}
+        </div>
+      )}
+
+      <div className="nle-transport-bar">
+        <div className="nle-timecode-readout">
+          <span className="nle-tc-current">{formatTimecode(playheadSec)}</span>
+          <span className="nle-tc-sep">/</span>
+          <span>{formatTimecode(totalDurationSec)}</span>
+        </div>
+
+        <div className="nle-transport-controls" role="group" aria-label="ควบคุมการเล่นพรีวิว">
+          <button
+            type="button"
+            className="nle-tool-btn"
+            disabled={!activeClip}
+            aria-label="ไปต้นคลิป"
+            title="ต้นคลิป"
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadSec(0);
+            }}
+          >
+            ⏮
+          </button>
+          <button
+            type="button"
+            className="nle-tool-btn"
+            disabled={!activeClip}
+            aria-label="ถอยหลัง 1 วินาที"
+            title="ถอยหลัง 1 วินาที"
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadSec((p) => Math.max(0, Number((p - 1).toFixed(2))));
+            }}
+          >
+            -1s
+          </button>
+          <button
+            type="button"
+            className="btn-primary nle-play-btn"
+            disabled={!activeClip}
+            aria-label={isPlaying ? 'หยุดชั่วคราว' : 'เล่นทั้งหมด'}
+            title="เล่น / หยุด (Space)"
+            onClick={togglePlay}
+          >
+            {isPlaying ? '⏸' : '▶'}
+          </button>
+          <button
+            type="button"
+            className="nle-tool-btn"
+            disabled={!activeClip}
+            aria-label="เดินหน้า 1 วินาที"
+            title="เดินหน้า 1 วินาที"
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadSec((p) =>
+                Math.min(totalDurationSec, Number((p + 1).toFixed(2)))
+              );
+            }}
+          >
+            +1s
+          </button>
+          <button
+            type="button"
+            className="nle-tool-btn"
+            disabled={!activeClip}
+            aria-label="ไปท้ายคลิป"
+            title="ท้ายคลิป"
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadSec(totalDurationSec);
+            }}
+          >
+            ⏭
+          </button>
+        </div>
+
+        <div className="nle-transport-right">
+          <button
+            type="button"
+            className="nle-tool-btn"
+            aria-pressed={previewMuted}
+            onClick={() => setPreviewMuted((m) => !m)}
+            title="เปิด/ปิดเสียงพรีวิว"
+          >
+            {previewMuted ? '🔇 ปิดเสียง' : '🔊 เสียง'}
+          </button>
+          {snapshotInfo ? (
+            <span className="nle-muted-xs">{snapshotInfo}</span>
+          ) : activeClip ? (
+            <span className="nle-muted-xs" title={activeClip.name}>
+              #{pos!.activeSegment.index + 1} {activeClip.name}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+};

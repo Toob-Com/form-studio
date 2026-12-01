@@ -1,0 +1,287 @@
+import type {
+  AiAnalyzeMusicRequest,
+  AiEditPlan,
+  AiGeneratePlanRequest,
+  AiMusicAnalysis,
+  AiSettings,
+  AiTranscribeRequest,
+  ExportProgress,
+  ExportRequest,
+  ExportResult,
+  GeminiModelId,
+  MediaAsset,
+  PreviewSnapshotRequest,
+  SavedProjectData,
+  SubtitleCue,
+  TimelineClip,
+} from '../../shared/types';
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export function isBackendAvailable(): boolean {
+  return Boolean(window.ttmApi) || import.meta.env.DEV;
+}
+
+export function isElectronRuntime(): boolean {
+  return Boolean(window.ttmApi);
+}
+
+export async function getAiSettings(): Promise<AiSettings | null> {
+  if (window.ttmApi) return window.ttmApi.getAiSettings();
+  if (import.meta.env.DEV) return apiJson<AiSettings>('/api/ai/settings');
+  return null;
+}
+
+export async function saveAiSettings(input: {
+  apiKey?: string;
+  defaultModel?: GeminiModelId;
+}): Promise<AiSettings> {
+  if (window.ttmApi) return window.ttmApi.saveAiSettings(input);
+  if (import.meta.env.DEV) {
+    return apiJson<AiSettings>('/api/ai/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+  throw new Error('Backend unavailable');
+}
+
+export async function uploadBrowserMediaFiles(files: File[]): Promise<MediaAsset[]> {
+  if (window.ttmApi) {
+    return window.ttmApi.inspectDroppedFiles(files);
+  }
+  const uploaded: MediaAsset[] = [];
+  for (const file of files) {
+    const asset = await apiJson<MediaAsset>('/api/media/upload', {
+      method: 'POST',
+      headers: { 'X-File-Name': encodeURIComponent(file.name) },
+      body: file,
+    });
+    uploaded.push(asset);
+  }
+  return uploaded;
+}
+
+export async function uploadBrowserAudioFile(
+  file: File
+): Promise<{ path: string; name: string; mediaUrl: string; durationSec: number }> {
+  if (window.ttmApi) {
+    const res = await window.ttmApi.inspectDroppedAudioFile(file);
+    if (!res) throw new Error('ไม่สามารถอ่านพาธไฟล์เสียงจากระบบได้');
+    return res;
+  }
+  return apiJson<{ path: string; name: string; mediaUrl: string; durationSec: number }>(
+    '/api/media/upload-audio',
+    {
+      method: 'POST',
+      headers: { 'X-File-Name': encodeURIComponent(file.name) },
+      body: file,
+    }
+  );
+}
+
+export async function uploadBrowserOverlayImage(
+  file: File
+): Promise<{ path: string; name: string; mediaUrl: string }> {
+  if (window.ttmApi) {
+    const res = await window.ttmApi.inspectDroppedOverlayFile(file);
+    if (!res) throw new Error('ไม่สามารถอ่านพาธไฟล์ภาพซ้อนจากระบบได้');
+    return res;
+  }
+  return apiJson<{ path: string; name: string; mediaUrl: string }>('/api/media/upload-overlay', {
+    method: 'POST',
+    headers: { 'X-File-Name': encodeURIComponent(file.name) },
+    body: file,
+  });
+}
+
+export async function generateAiEditPlan(
+  request: AiGeneratePlanRequest
+): Promise<AiEditPlan> {
+  if (window.ttmApi) return window.ttmApi.generateAiEditPlan(request);
+  if (import.meta.env.DEV) {
+    return apiJson<AiEditPlan>('/api/ai/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export async function transcribeSubtitles(
+  request: AiTranscribeRequest
+): Promise<SubtitleCue[]> {
+  if (window.ttmApi) return window.ttmApi.transcribeSubtitles(request);
+  if (import.meta.env.DEV) {
+    return apiJson<SubtitleCue[]>('/api/ai/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export async function analyzeMusicBeats(
+  request: AiAnalyzeMusicRequest
+): Promise<AiMusicAnalysis> {
+  if (window.ttmApi) return window.ttmApi.analyzeMusicBeats(request);
+  if (import.meta.env.DEV) {
+    return apiJson<AiMusicAnalysis>('/api/ai/analyze-music', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export async function askAiCopilot(payload: {
+  question: string;
+  clips: TimelineClip[];
+  model: GeminiModelId;
+}): Promise<string> {
+  if (window.ttmApi) return window.ttmApi.askAiCopilot(payload);
+  if (import.meta.env.DEV) {
+    const res = await apiJson<{ answer: string }>('/api/ai/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.answer;
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export type ClientExportResult = ExportResult & { downloadUrl?: string };
+
+export async function runExport(
+  request: Omit<ExportRequest, 'outputPath'>,
+  defaultFileName: string,
+  onProgress: (p: ExportProgress) => void,
+  registerCancel: (cancelFn: () => void) => void
+): Promise<ClientExportResult | null> {
+  if (window.ttmApi) {
+    const outputPath = await window.ttmApi.pickSaveOutputPath(defaultFileName);
+    if (!outputPath) return null;
+    const unsub = window.ttmApi.onExportProgress(onProgress);
+    registerCancel(() => {
+      void window.ttmApi?.cancelExport();
+    });
+    try {
+      return await window.ttmApi.startExport({ ...request, outputPath });
+    } finally {
+      unsub();
+    }
+  }
+
+  if (import.meta.env.DEV) {
+    const { jobId } = await apiJson<{ jobId: string }>('/api/export/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...request, fileName: defaultFileName }),
+    });
+
+    let cancelled = false;
+    registerCancel(() => {
+      cancelled = true;
+      void fetch(`/api/export/cancel/${jobId}`, { method: 'POST' });
+    });
+
+    while (!cancelled) {
+      await new Promise((r) => setTimeout(r, 400));
+      const statusRes = await apiJson<{
+        status: 'running' | 'done' | 'error' | 'cancelled';
+        progress: ExportProgress;
+        result?: ExportResult & { downloadUrl: string };
+        error?: string;
+      }>(`/api/export/status/${jobId}`);
+
+      if (statusRes.progress) {
+        onProgress(statusRes.progress);
+      }
+      if (statusRes.status === 'done' && statusRes.result) {
+        return statusRes.result;
+      }
+      if (statusRes.status === 'error') {
+        throw new Error(statusRes.error || 'เกิดข้อผิดพลาดในการเรนเดอร์');
+      }
+      if (statusRes.status === 'cancelled') {
+        throw new Error('ยกเลิกการส่งออกวิดีโอแล้ว');
+      }
+    }
+    return null;
+  }
+
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export async function renderPreviewSnapshot(
+  request: PreviewSnapshotRequest
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  if (window.ttmApi) return window.ttmApi.renderPreviewSnapshot(request);
+  if (import.meta.env.DEV) {
+    return apiJson<{ dataUrl: string; width: number; height: number }>(
+      '/api/preview/snapshot',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      }
+    );
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือ Dev Server');
+}
+
+export async function resolveProjectData(data: SavedProjectData): Promise<{
+  data: SavedProjectData;
+  assets: MediaAsset[];
+  missingFiles: string[];
+}> {
+  if (window.ttmApi) {
+    return window.ttmApi.resolveProjectData(data);
+  }
+  if (import.meta.env.DEV) {
+    return apiJson<{
+      data: SavedProjectData;
+      assets: MediaAsset[];
+      missingFiles: string[];
+    }>('/api/project/resolve-load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data }),
+    });
+  }
+  return { data, assets: [], missingFiles: [] };
+}
+
+export async function loadProjectFromFile(file: File): Promise<{
+  data: SavedProjectData;
+  assets: MediaAsset[];
+  missingFiles: string[];
+}> {
+  const text = await file.text();
+  const data = JSON.parse(text) as SavedProjectData;
+  return resolveProjectData(data);
+}
+
+export async function saveProjectCompat(data: SavedProjectData): Promise<string | null> {
+  if (window.ttmApi) return window.ttmApi.saveProjectFile(data);
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${data.name || 'project'}.ttmproj.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  return a.download;
+}

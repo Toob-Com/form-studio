@@ -1,0 +1,625 @@
+import { describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { ExportRequest, ImageOverlay, TimelineClip } from '../shared/types';
+import {
+  buildAtempoChain,
+  buildFfmpegArgs,
+  escapeFilterPath,
+  extractMergedAudioBase64,
+  generateSrtContent,
+  getBinaryPaths,
+  probeAudioFile,
+  probeMediaFile,
+  renderPreviewSnapshot,
+  renderProjectVideo,
+  resolveOutputDimensions,
+} from '../electron/videoEngine';
+
+function execBin(bin: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { windowsHide: true });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Binary exited ${code}: ${stderr.slice(-400)}`));
+    });
+  });
+}
+
+describe('videoEngine unit helpers', () => {
+  it('resolves portrait and landscape dimensions as even integers', () => {
+    expect(resolveOutputDimensions('9:16', '1080p')).toEqual({ width: 1080, height: 1920 });
+    expect(resolveOutputDimensions('16:9', '720p')).toEqual({ width: 1280, height: 720 });
+    expect(resolveOutputDimensions('1:1', '1080p')).toEqual({ width: 1080, height: 1080 });
+    expect(resolveOutputDimensions('4:5', '1080p')).toEqual({ width: 1080, height: 1350 });
+  });
+
+  it('escapes Windows paths safely for FFmpeg libavfilter', () => {
+    const escaped = escapeFilterPath('C:\\Users\\demo\\subtitles.srt');
+    expect(escaped).toContain('C\\:/Users/demo/subtitles.srt');
+  });
+
+  it('generates sorted UTF-8 Thai SRT content', () => {
+    const srt = generateSrtContent([
+      { id: '2', startSec: 2.5, endSec: 5.0, text: 'ประโยคที่สอง' },
+      { id: '1', startSec: 0.2, endSec: 2.0, text: 'สวัสดีครับ' },
+    ]);
+    expect(srt).toContain('1\n00:00:00,200 --> 00:00:02,000\nสวัสดีครับ');
+    expect(srt).toContain('2\n00:00:02,500 --> 00:00:05,000\nประโยคที่สอง');
+  });
+
+  it('builds valid FFmpeg args for mixed video + still image + Thai subtitles + BGM', () => {
+    const clips: TimelineClip[] = [
+      {
+        id: 'c1',
+        assetId: 'a1',
+        path: 'D:\\media\\clip1.mp4',
+        name: 'clip1.mp4',
+        kind: 'video',
+        sourceDurationSec: 8,
+        trimStartSec: 1,
+        durationSec: 4,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        hasAudio: true,
+        mediaUrl: 'ttm-media://asset/1',
+      },
+      {
+        id: 'c2',
+        assetId: 'a2',
+        path: 'D:\\media\\photo.png',
+        name: 'photo.png',
+        kind: 'image',
+        sourceDurationSec: 4,
+        trimStartSec: 0,
+        durationSec: 3,
+        width: 1080,
+        height: 1080,
+        fps: 30,
+        hasAudio: false,
+        mediaUrl: 'ttm-media://asset/2',
+      },
+    ];
+
+    const req: ExportRequest = {
+      clips,
+      aspect: '9:16',
+      resolution: '1080p',
+      fitMode: 'pad-blur',
+      fps: 30,
+      transition: 'fade',
+      transitionDurationSec: 0.5,
+      encodePreset: 'fast',
+      subtitles: [{ id: 's1', startSec: 0, endSec: 2, text: 'ทดสอบภาษาไทย' }],
+      burnSubtitles: true,
+      subtitleFontSize: 24,
+      bgm: {
+        path: 'D:\\media\\bgm.mp3',
+        name: 'bgm.mp3',
+        volume: 0.3,
+        duckSpeech: true,
+        loop: true,
+      },
+      outputPath: 'D:\\media\\final.mp4',
+    };
+
+    const built = buildFfmpegArgs(req, 'C:\\temp\\subs.ass');
+    expect(built.width).toBe(1080);
+    expect(built.height).toBe(1920);
+    expect(built.args).toContain('-loop');
+    expect(built.args).toContain('-filter_complex');
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain('anullsrc=channel_layout=stereo:sample_rate=48000');
+    expect(filterComplex).toContain('xfade=transition=fade');
+    expect(filterComplex).toContain('sidechaincompress');
+    expect(filterComplex).toContain("subtitles='C\\:/temp/subs.ass'");
+  });
+
+  it('refuses to overwrite any source input file', () => {
+    const clip: TimelineClip = {
+      id: 'c1',
+      assetId: 'a1',
+      path: 'D:\\media\\clip1.mp4',
+      name: 'clip1.mp4',
+      kind: 'video',
+      sourceDurationSec: 5,
+      trimStartSec: 0,
+      durationSec: 5,
+      width: 1280,
+      height: 720,
+      fps: 30,
+      hasAudio: false,
+      mediaUrl: 'ttm-media://asset/1',
+    };
+
+    expect(() =>
+      buildFfmpegArgs(
+        {
+          clips: [clip],
+          aspect: '16:9',
+          resolution: '720p',
+          fitMode: 'contain',
+          fps: 30,
+          transition: 'cut',
+          transitionDurationSec: 0.5,
+          encodePreset: 'fast',
+          subtitles: [],
+          burnSubtitles: false,
+          subtitleFontSize: 24,
+          bgm: null,
+          outputPath: 'D:\\media\\clip1.mp4',
+        },
+        null
+      )
+    ).toThrow();
+  });
+
+  it('builds overlay filter steps with scaling, opacity, position, time window, and skips disabled overlays', () => {
+    const clip: TimelineClip = {
+      id: 'c1',
+      assetId: 'a1',
+      path: 'D:\\media\\clip1.mp4',
+      name: 'clip1.mp4',
+      kind: 'video',
+      sourceDurationSec: 6,
+      trimStartSec: 0,
+      durationSec: 6,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: false,
+      mediaUrl: 'ttm-media://asset/1',
+    };
+
+    const overlays: ImageOverlay[] = [
+      {
+        id: 'ov1',
+        path: 'D:\\media\\logo.png',
+        name: 'logo.png',
+        mediaUrl: 'ttm-media://asset/logo',
+        position: 'top-right',
+        scale: 0.25,
+        opacity: 0.8,
+        marginPct: 5,
+        customX: 50,
+        customY: 50,
+        startSec: 1,
+        endSec: 5,
+        enabled: true,
+      },
+      {
+        id: 'ov2',
+        path: 'D:\\media\\hidden.png',
+        name: 'hidden.png',
+        mediaUrl: 'ttm-media://asset/hidden',
+        position: 'bottom-left',
+        scale: 0.3,
+        opacity: 1,
+        marginPct: 4,
+        customX: 10,
+        customY: 90,
+        startSec: null,
+        endSec: null,
+        enabled: false,
+      },
+    ];
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [clip],
+        aspect: '9:16',
+        resolution: '1080p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        overlays,
+        bgm: null,
+        outputPath: 'D:\\media\\out_with_logo.mp4',
+      },
+      null
+    );
+
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(built.args).toContain(path.resolve('D:\\media\\logo.png'));
+    expect(built.args).not.toContain(path.resolve('D:\\media\\hidden.png'));
+    expect(filterComplex).toContain('[1:v]format=rgba,colorchannelmixer=aa=0.800,scale=270:-1[ov0]');
+    expect(filterComplex).toContain(
+      "[vbase][ov0]overlay=main_w-overlay_w-54:54:enable='between(t,1.000,5.000)':eof_action=repeat:format=auto,format=yuv420p[vcomp]"
+    );
+  });
+
+  it('chains atempo safely for extreme speeds and applies per-clip + global speed and BGM startSec', () => {
+    expect(buildAtempoChain(1)).toBe('');
+    expect(buildAtempoChain(1.5)).toBe('atempo=1.5000');
+    expect(buildAtempoChain(0.25)).toBe('atempo=0.5000,atempo=0.5000');
+    expect(buildAtempoChain(4.0)).toBe('atempo=2.0000,atempo=2.0000');
+
+    const clip: TimelineClip = {
+      id: 'c-spd',
+      assetId: 'a1',
+      path: 'D:\\media\\clip1.mp4',
+      name: 'clip1.mp4',
+      kind: 'video',
+      sourceDurationSec: 12,
+      trimStartSec: 0,
+      durationSec: 6,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: true,
+      speed: 2,
+      mediaUrl: 'ttm-media://asset/1',
+    };
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [clip],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        globalSpeed: 1.5, // effective 3.0x -> 6s / 3 = 2s
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: {
+          path: 'D:\\media\\song.mp3',
+          name: 'song.mp3',
+          startSec: 15,
+          volume: 0.4,
+          duckSpeech: false,
+          loop: true,
+        },
+        outputPath: 'D:\\media\\fast_out.mp4',
+      },
+      null
+    );
+
+    expect(built.totalDurationSec).toBeCloseTo(2.0, 2);
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain('setpts=PTS/3.0000');
+    expect(filterComplex).toContain('atempo=2.0000,atempo=1.5000');
+    expect(filterComplex).toContain('atrim=start=15.000,asetpts=PTS-STARTPTS');
+  });
+
+  it('supports mixed per-clip transitions (cut + fadeblack + wipeleft) and per-clip volume', () => {
+    const baseClip: TimelineClip = {
+      id: 'c0',
+      assetId: 'a0',
+      path: 'D:\\media\\c0.mp4',
+      name: 'c0.mp4',
+      kind: 'video',
+      sourceDurationSec: 10,
+      trimStartSec: 0,
+      durationSec: 4,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: true,
+      volume: 1.5,
+      mediaUrl: 'ttm-media://asset/0',
+    };
+    const clips: TimelineClip[] = [
+      baseClip,
+      { ...baseClip, id: 'c1', path: 'D:\\media\\c1.mp4', transitionIn: 'fadeblack', transitionDurationSec: 0.5, volume: 0.6 },
+      { ...baseClip, id: 'c2', path: 'D:\\media\\c2.mp4', transitionIn: 'cut', volume: 1 },
+      { ...baseClip, id: 'c3', path: 'D:\\media\\c3.mp4', transitionIn: 'wipeleft', transitionDurationSec: 0.6, volume: 1 },
+    ];
+
+    const built = buildFfmpegArgs(
+      {
+        clips,
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'fade',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: null,
+        outputPath: 'D:\\media\\mixed_trans.mp4',
+      },
+      null
+    );
+
+    // 4 + 4 - 0.5 + 4 - 0 + 4 - 0.6 = 14.9s
+    expect(built.totalDurationSec).toBeCloseTo(14.9, 2);
+    const fc = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(fc).toContain('volume=1.50');
+    expect(fc).toContain('volume=0.60');
+    expect(fc).toContain('xfade=transition=fadeblack:duration=0.500:offset=3.500');
+    expect(fc).toContain('[vx1][v2]concat=n=2:v=1:a=0,settb=AVTB[vx2]');
+    expect(fc).toContain('xfade=transition=wipeleft:duration=0.600:offset=10.900');
+  });
+});
+
+describe('videoEngine real FFmpeg integration', () => {
+  it('renders mixed synthetic video + still image into 9:16 vertical MP4 with Thai subtitles', async () => {
+    const { ffmpegPath } = getBinaryPaths();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'thai-edit-test-'));
+
+    try {
+      const videoIn = path.join(tmpDir, 'sample_landscape.mp4');
+      const imageIn = path.join(tmpDir, 'sample_card.png');
+      const logoIn = path.join(tmpDir, 'brand_logo.png');
+      const outVideo = path.join(tmpDir, 'rendered_vertical.mp4');
+
+      // Generate 2s 640x360 video with audio tone
+      await execBin(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=navy:s=640x360:r=30:d=2',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000:duration=2',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        videoIn,
+      ]);
+
+      // Generate 800x600 PNG still image
+      await execBin(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=crimson:s=800x600:d=1',
+        '-frames:v',
+        '1',
+        imageIn,
+      ]);
+
+      // Generate 240x120 RGBA PNG logo overlay
+      await execBin(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=gold@0.95:s=240x120:d=1,format=rgba',
+        '-frames:v',
+        '1',
+        logoIn,
+      ]);
+
+      const logoOverlays: ImageOverlay[] = [
+        {
+          id: 'ov-test',
+          path: logoIn,
+          name: 'brand_logo.png',
+          mediaUrl: 'ttm-media://asset/logo',
+          position: 'top-right',
+          scale: 0.28,
+          opacity: 0.85,
+          marginPct: 4,
+          customX: 50,
+          customY: 50,
+          startSec: null,
+          endSec: null,
+          enabled: true,
+        },
+      ];
+
+      const probedVideo = await probeMediaFile(videoIn);
+      const probedImage = await probeMediaFile(imageIn);
+
+      expect(probedVideo.kind).toBe('video');
+      expect(probedVideo.hasAudio).toBe(true);
+      expect(probedImage.kind).toBe('image');
+      expect(probedImage.hasAudio).toBe(false);
+
+      const clips: TimelineClip[] = [
+        {
+          id: 't1',
+          assetId: probedVideo.id,
+          path: probedVideo.path,
+          name: probedVideo.name,
+          kind: 'video',
+          sourceDurationSec: probedVideo.durationSec,
+          trimStartSec: 0,
+          durationSec: 1.8,
+          width: probedVideo.width,
+          height: probedVideo.height,
+          fps: probedVideo.fps,
+          hasAudio: probedVideo.hasAudio,
+          mediaUrl: probedVideo.mediaUrl,
+        },
+        {
+          id: 't2',
+          assetId: probedImage.id,
+          path: probedImage.path,
+          name: probedImage.name,
+          kind: 'image',
+          sourceDurationSec: probedImage.durationSec,
+          trimStartSec: 0,
+          durationSec: 1.5,
+          width: probedImage.width,
+          height: probedImage.height,
+          fps: 30,
+          hasAudio: false,
+          mediaUrl: probedImage.mediaUrl,
+        },
+      ];
+
+      const result = await renderProjectVideo({
+        clips,
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        fps: 30,
+        transition: 'fade',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [{ id: 's1', startSec: 0.2, endSec: 2.2, text: 'ทดสอบการเรนเดอร์ภาษาไทย' }],
+        burnSubtitles: true,
+        subtitleFontSize: 24,
+        overlays: logoOverlays,
+        bgm: null,
+        outputPath: outVideo,
+      });
+
+      expect(result.width).toBe(720);
+      expect(result.height).toBe(1280);
+      expect(result.sizeBytes).toBeGreaterThan(1000);
+
+      const probedOut = await probeMediaFile(outVideo);
+      expect(probedOut.width).toBe(720);
+      expect(probedOut.height).toBe(1280);
+      expect(probedOut.orientation).toBe('portrait');
+      expect(probedOut.hasAudio).toBe(true);
+      expect(probedOut.durationSec).toBeGreaterThan(2.0);
+
+      const snapshot = await renderPreviewSnapshot({
+        clips,
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        transition: 'fade',
+        transitionDurationSec: 0.4,
+        subtitles: [
+          {
+            id: 's-snap',
+            startSec: 0,
+            endSec: 3,
+            text: 'วันนี้เราจะมารีวิวการใช้งานโปรแกรมตัดต่อวิดีโอภาษาไทยให้ดูกันแบบชัดๆครับ',
+          },
+        ],
+        burnSubtitles: true,
+        subtitleFontSize: 24,
+        overlays: logoOverlays,
+        timeSec: 1.0,
+      });
+      expect(snapshot.width).toBe(720);
+      expect(snapshot.height).toBe(1280);
+      expect(snapshot.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
+
+      // Test speed + BGM startSec + probeAudioFile with real FFmpeg
+      const bgmPath = path.join(tmpDir, 'bgm_tone.mp3');
+      const speedOut = path.join(tmpDir, 'speed_bgm_out.mp4');
+      await execBin(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=523:sample_rate=48000:duration=4',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '128k',
+        bgmPath,
+      ]);
+
+      const probedAudio = await probeAudioFile(bgmPath);
+      expect(probedAudio.durationSec).toBeGreaterThan(3.5);
+
+      const speedResult = await renderProjectVideo({
+        clips: [{ ...clips[0], durationSec: 2.0, speed: 2.0 }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        globalSpeed: 1,
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: {
+          path: bgmPath,
+          name: 'bgm_tone.mp3',
+          startSec: 1.5,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+        },
+        outputPath: speedOut,
+      });
+
+      expect(speedResult.durationSec).toBeCloseTo(1.0, 1);
+      const probedSpeed = await probeMediaFile(speedOut);
+      expect(probedSpeed.durationSec).toBeGreaterThan(0.7);
+      expect(probedSpeed.durationSec).toBeLessThan(1.4);
+      expect(probedSpeed.hasAudio).toBe(true);
+
+      // Test real FFmpeg mixed per-clip transitions (cut + fadeblack) + per-clip volume
+      const mixedOut = path.join(tmpDir, 'mixed_transitions_out.mp4');
+      const mixedResult = await renderProjectVideo({
+        clips: [
+          { ...clips[0], id: 'm1', durationSec: 1.5, volume: 1.4 },
+          { ...clips[1], id: 'm2', durationSec: 1.5, transitionIn: 'cut' },
+          {
+            ...clips[0],
+            id: 'm3',
+            durationSec: 1.5,
+            transitionIn: 'fadeblack',
+            transitionDurationSec: 0.4,
+            volume: 0.7,
+          },
+        ],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'fade',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: null,
+        outputPath: mixedOut,
+      });
+
+      // 1.5 + 1.5 (cut) + 1.5 - 0.4 (fadeblack) = 4.1s
+      expect(mixedResult.durationSec).toBeCloseTo(4.1, 1);
+      const probedMixed = await probeMediaFile(mixedOut);
+      expect(probedMixed.durationSec).toBeGreaterThan(3.6);
+      expect(probedMixed.durationSec).toBeLessThan(4.6);
+      expect(probedMixed.hasAudio).toBe(true);
+
+      // Verify extractMergedAudioBase64 aligns with speed & transition overlap for AI transcription
+      const mergedAudio = await extractMergedAudioBase64(
+        [
+          { ...clips[0], durationSec: 2.0, speed: 2.0 }, // 1.0s out
+          { ...clips[0], id: 't1b', durationSec: 2.0, speed: 2.0 }, // 1.0s out
+        ],
+        { globalSpeed: 1, transition: 'fade', transitionDurationSec: 0.3 }
+      );
+      expect(mergedAudio).not.toBeNull();
+      expect(mergedAudio!.totalDurationSec).toBeCloseTo(1.7, 1);
+      expect(mergedAudio!.base64Mp3.length).toBeGreaterThan(200);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 30000);
+});

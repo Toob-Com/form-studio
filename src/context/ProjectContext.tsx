@@ -1,0 +1,1191 @@
+import React, {
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useState,
+  ReactNode,
+} from 'react';
+import type {
+  AiEditPlan,
+  AiMusicAnalysis,
+  AiSettings,
+  AspectPreset,
+  BgmOptions,
+  EncodePreset,
+  FitMode,
+  GeminiModelId,
+  ImageOverlay,
+  MediaAsset,
+  ResolutionTier,
+  SavedProjectData,
+  SubtitleCue,
+  TimelineClip,
+  TransitionType,
+} from '../../shared/types';
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  resetHistoryState,
+  undoHistoryState,
+  type HistoryState,
+  type PushOptions,
+} from '../../shared/history';
+import type { PlatformPreset } from '../../shared/labels';
+import {
+  computeTimelineSegments,
+  reorderArrayItem,
+  splitClipsAtPlayhead,
+} from '../../shared/timelineUtils';
+import * as backend from '../services/backendClient';
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function assetToClip(asset: MediaAsset): TimelineClip {
+  return {
+    id: makeId('clip'),
+    assetId: asset.id,
+    path: asset.path,
+    name: asset.name,
+    kind: asset.kind,
+    sourceDurationSec: asset.durationSec,
+    trimStartSec: 0,
+    durationSec: asset.kind === 'image' ? 4 : Math.min(asset.durationSec, 15),
+    width: asset.width,
+    height: asset.height,
+    fps: asset.fps,
+    hasAudio: asset.hasAudio,
+    muted: false,
+    volume: 1,
+    speed: 1,
+    mediaUrl: asset.mediaUrl,
+  };
+}
+
+const AUTOSAVE_KEY = 'form-studio-autosave-v1';
+
+export interface ProjectSnapshot {
+  projectName: string;
+  clips: TimelineClip[];
+  aspect: AspectPreset;
+  resolution: ResolutionTier;
+  fitMode: FitMode;
+  fps: number;
+  globalSpeed: number;
+  transition: TransitionType;
+  transitionDurationSec: number;
+  encodePreset: EncodePreset;
+  subtitles: SubtitleCue[];
+  burnSubtitles: boolean;
+  subtitleFontSize: number;
+  overlays: ImageOverlay[];
+  bgm: BgmOptions | null;
+}
+
+const INITIAL_SNAPSHOT: ProjectSnapshot = {
+  projectName: 'FORM_Video',
+  clips: [],
+  aspect: '9:16',
+  resolution: '1080p',
+  fitMode: 'pad-blur',
+  fps: 30,
+  globalSpeed: 1,
+  transition: 'fade',
+  transitionDurationSec: 0.5,
+  encodePreset: 'balanced',
+  subtitles: [],
+  burnSubtitles: true,
+  subtitleFontSize: 24,
+  overlays: [],
+  bgm: null,
+};
+
+type HistoryAction =
+  | {
+      type: 'COMMIT';
+      updater: (prev: ProjectSnapshot) => ProjectSnapshot;
+      options?: PushOptions;
+    }
+  | { type: 'UNDO' }
+  | { type: 'REDO' }
+  | { type: 'RESET'; snapshot: ProjectSnapshot };
+
+function projectHistoryReducer(
+  state: HistoryState<ProjectSnapshot>,
+  action: HistoryAction
+): HistoryState<ProjectSnapshot> {
+  switch (action.type) {
+    case 'COMMIT': {
+      const next = action.updater(state.present);
+      return pushHistoryState(state, next, action.options);
+    }
+    case 'UNDO':
+      return undoHistoryState(state);
+    case 'REDO':
+      return redoHistoryState(state);
+    case 'RESET':
+      return resetHistoryState(action.snapshot);
+    default:
+      return state;
+  }
+}
+
+function isEditableTextFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLInputElement) {
+    const textLikeTypes = new Set([
+      'text',
+      'number',
+      'search',
+      'password',
+      'email',
+      'url',
+      'tel',
+    ]);
+    return textLikeTypes.has(target.type);
+  }
+  return false;
+}
+
+export type InspectorTabId = 'ai' | 'clip' | 'overlays' | 'subtitles' | 'music' | 'export';
+
+interface ProjectContextValue {
+  isElectron: boolean;
+  hasBackend: boolean;
+  activeInspectorTab: InspectorTabId;
+  setActiveInspectorTab: (tab: InspectorTabId) => void;
+  isPlaying: boolean;
+  setIsPlaying: React.Dispatch<React.SetStateAction<boolean>>;
+  projectName: string;
+  setProjectName: (name: string) => void;
+  assets: MediaAsset[];
+  clips: TimelineClip[];
+  selectedClipId: string | null;
+  setSelectedClipId: (id: string | null) => void;
+  selectedClip: TimelineClip | null;
+  playheadSec: number;
+  setPlayheadSec: React.Dispatch<React.SetStateAction<number>>;
+  totalDurationSec: number;
+  totalOverlapSec: number;
+  aspect: AspectPreset;
+  setAspect: (aspect: AspectPreset) => void;
+  resolution: ResolutionTier;
+  setResolution: (res: ResolutionTier) => void;
+  fitMode: FitMode;
+  setFitMode: (mode: FitMode) => void;
+  fps: number;
+  setFps: (fps: number) => void;
+  globalSpeed: number;
+  setGlobalSpeed: (speed: number) => void;
+  applySpeedToAllClips: (speed: number) => void;
+  transition: TransitionType;
+  setTransition: (t: TransitionType) => void;
+  transitionDurationSec: number;
+  setTransitionDurationSec: (d: number) => void;
+  encodePreset: EncodePreset;
+  setEncodePreset: (p: EncodePreset) => void;
+  applyPlatformPreset: (preset: PlatformPreset) => void;
+  subtitles: SubtitleCue[];
+  setSubtitles: React.Dispatch<React.SetStateAction<SubtitleCue[]>>;
+  burnSubtitles: boolean;
+  setBurnSubtitles: (b: boolean) => void;
+  subtitleFontSize: number;
+  setSubtitleFontSize: (size: number) => void;
+  overlays: ImageOverlay[];
+  bgm: BgmOptions | null;
+  setBgm: React.Dispatch<React.SetStateAction<BgmOptions | null>>;
+  musicAnalysis: AiMusicAnalysis | null;
+  setMusicAnalysis: (analysis: AiMusicAnalysis | null) => void;
+  aiSettings: AiSettings | null;
+  latestAiPlan: AiEditPlan | null;
+  setLatestAiPlan: (plan: AiEditPlan | null) => void;
+  globalNotice: string;
+  setGlobalNotice: (msg: string) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undo: () => void;
+  redo: () => void;
+  importFromDialog: () => Promise<void>;
+  importFiles: (files: File[]) => Promise<void>;
+  removeAsset: (assetId: string) => void;
+  addAssetToTimeline: (asset: MediaAsset) => void;
+  insertAssetAt: (asset: MediaAsset, index: number) => void;
+  updateClip: (id: string, patch: Partial<TimelineClip>) => void;
+  moveClip: (id: string, dir: 'up' | 'down') => void;
+  reorderClip: (fromIndex: number, toIndex: number) => void;
+  splitClipAtTime: (timeSec?: number) => boolean;
+  duplicateClip: (id: string) => void;
+  removeClip: (id: string) => void;
+  applyAiPlan: (plan: AiEditPlan) => void;
+  addSubtitleCue: (startAtSec?: number) => void;
+  updateSubtitleCue: (id: string, patch: Partial<SubtitleCue>) => void;
+  removeSubtitleCue: (id: string) => void;
+  pickOverlayImage: () => Promise<void>;
+  addOverlayFromBrowserFile: (file: File) => Promise<void>;
+  addOverlayFromAsset: (asset: MediaAsset) => void;
+  updateOverlay: (id: string, patch: Partial<ImageOverlay>) => void;
+  removeOverlay: (id: string) => void;
+  pickBgmFile: () => Promise<void>;
+  setBgmFromBrowserFile: (file: File) => Promise<void>;
+  refreshAiSettings: () => Promise<void>;
+  saveAiSettings: (input: { apiKey?: string; defaultModel?: GeminiModelId }) => Promise<AiSettings | null>;
+  saveProject: () => Promise<void>;
+  loadProject: () => Promise<void>;
+  loadProjectFromFile: (file: File) => Promise<void>;
+  newProject: () => void;
+  hasRecoveryDraft: boolean;
+  recoveryDraftName: string;
+  restoreDraft: () => Promise<void>;
+  dismissDraft: () => void;
+}
+
+export const ProjectContext = createContext<ProjectContextValue | null>(null);
+
+export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const isElectron = backend.isElectronRuntime();
+  const hasBackend = backend.isBackendAvailable();
+
+  const [history, dispatch] = useReducer(
+    projectHistoryReducer,
+    INITIAL_SNAPSHOT,
+    createHistoryState
+  );
+  const { present } = history;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [playheadSec, setPlayheadSec] = useState<number>(0);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [activeInspectorTab, setActiveInspectorTab] = useState<InspectorTabId>('ai');
+
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const [latestAiPlan, setLatestAiPlan] = useState<AiEditPlan | null>(null);
+  const [musicAnalysis, setMusicAnalysis] = useState<AiMusicAnalysis | null>(null);
+  const [globalNotice, setGlobalNotice] = useState<string>('');
+  const [recoveryDraft, setRecoveryDraft] = useState<SavedProjectData | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(AUTOSAVE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SavedProjectData;
+      if (
+        (parsed.clips?.length ?? 0) > 0 ||
+        (parsed.subtitles?.length ?? 0) > 0 ||
+        (parsed.overlays?.length ?? 0) > 0
+      ) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  const commit = useCallback(
+    (updater: (prev: ProjectSnapshot) => ProjectSnapshot, options?: PushOptions) => {
+      dispatch({ type: 'COMMIT', updater, options });
+    },
+    []
+  );
+
+  const undo = useCallback(() => {
+    dispatch({ type: 'UNDO' });
+  }, []);
+
+  const redo = useCallback(() => {
+    dispatch({ type: 'REDO' });
+  }, []);
+
+  const refreshAiSettings = useCallback(async () => {
+    try {
+      const settings = await backend.getAiSettings();
+      if (settings) setAiSettings(settings);
+    } catch {
+      // ignore initial check failure in static browser preview
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAiSettings();
+  }, [refreshAiSettings]);
+
+  const setProjectName = useCallback(
+    (projectName: string) =>
+      commit((p) => ({ ...p, projectName }), { mergeKey: 'project-name' }),
+    [commit]
+  );
+  const setAspect = useCallback(
+    (aspect: AspectPreset) => commit((p) => ({ ...p, aspect })),
+    [commit]
+  );
+  const setResolution = useCallback(
+    (resolution: ResolutionTier) => commit((p) => ({ ...p, resolution })),
+    [commit]
+  );
+  const setFitMode = useCallback(
+    (fitMode: FitMode) => commit((p) => ({ ...p, fitMode })),
+    [commit]
+  );
+  const setFps = useCallback(
+    (fps: number) => commit((p) => ({ ...p, fps })),
+    [commit]
+  );
+  const setGlobalSpeed = useCallback(
+    (speed: number) => {
+      const clamped = Math.max(0.5, Math.min(2.5, Math.round(speed * 100) / 100));
+      commit((p) => ({ ...p, globalSpeed: clamped }), { mergeKey: 'global-speed' });
+    },
+    [commit]
+  );
+  const applySpeedToAllClips = useCallback(
+    (speed: number) => {
+      const clamped = Math.max(0.25, Math.min(4.0, Math.round(speed * 100) / 100));
+      commit((p) => ({
+        ...p,
+        globalSpeed: 1,
+        clips: p.clips.map((c) => (c.kind === 'video' ? { ...c, speed: clamped } : c)),
+      }));
+      setGlobalNotice(`ตั้งความเร็วทุกคลิปวิดีโอเป็น ${clamped}x แล้ว`);
+    },
+    [commit]
+  );
+  const setTransition = useCallback(
+    (transition: TransitionType) => commit((p) => ({ ...p, transition })),
+    [commit]
+  );
+  const setTransitionDurationSec = useCallback(
+    (transitionDurationSec: number) =>
+      commit((p) => ({ ...p, transitionDurationSec }), { mergeKey: 'trans-dur' }),
+    [commit]
+  );
+  const setEncodePreset = useCallback(
+    (encodePreset: EncodePreset) => commit((p) => ({ ...p, encodePreset })),
+    [commit]
+  );
+  const applyPlatformPreset = useCallback(
+    (preset: PlatformPreset) => {
+      commit((p) => ({
+        ...p,
+        aspect: preset.aspect,
+        resolution: preset.resolution,
+        fitMode: preset.fitMode,
+        fps: preset.fps,
+        encodePreset: preset.encodePreset,
+        transition: preset.transition,
+      }));
+      setGlobalNotice(`ตั้งค่ารูปแบบ "${preset.title}" (${preset.aspect}) เรียบร้อยแล้ว`);
+    },
+    [commit]
+  );
+  const setSubtitles: React.Dispatch<React.SetStateAction<SubtitleCue[]>> = useCallback(
+    (value) => {
+      commit((p) => ({
+        ...p,
+        subtitles: typeof value === 'function' ? value(p.subtitles) : value,
+      }));
+    },
+    [commit]
+  );
+  const setBurnSubtitles = useCallback(
+    (burnSubtitles: boolean) => commit((p) => ({ ...p, burnSubtitles })),
+    [commit]
+  );
+  const setSubtitleFontSize = useCallback(
+    (subtitleFontSize: number) =>
+      commit((p) => ({ ...p, subtitleFontSize }), { mergeKey: 'sub-font-size' }),
+    [commit]
+  );
+  const setBgm: React.Dispatch<React.SetStateAction<BgmOptions | null>> = useCallback(
+    (value) => {
+      const isClearing = value === null;
+      commit(
+        (p) => ({
+          ...p,
+          bgm: typeof value === 'function' ? value(p.bgm) : value,
+        }),
+        isClearing ? undefined : { mergeKey: 'bgm-adjust' }
+      );
+    },
+    [commit]
+  );
+
+  const appendAssetsAndClips = useCallback(
+    (newAssets: MediaAsset[]) => {
+      if (newAssets.length === 0) return;
+      setAssets((prev) => {
+        const existingIds = new Set(prev.map((a) => a.path));
+        const unique = newAssets.filter((a) => !existingIds.has(a.path));
+        return [...prev, ...unique];
+      });
+      const addedClips = newAssets.map(assetToClip);
+      commit((p) => ({ ...p, clips: [...p.clips, ...addedClips] }));
+      setSelectedClipId((curr) => curr ?? addedClips[0].id);
+    },
+    [commit]
+  );
+
+  const importFromDialog = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const picked = await window.ttmApi.pickMediaFiles();
+    appendAssetsAndClips(picked);
+  }, [appendAssetsAndClips]);
+
+  const importFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const assetsFromFiles = await backend.uploadBrowserMediaFiles(files);
+      appendAssetsAndClips(assetsFromFiles);
+    },
+    [appendAssetsAndClips]
+  );
+
+  const removeAsset = useCallback((assetId: string) => {
+    setAssets((prev) => prev.filter((a) => a.id !== assetId));
+  }, []);
+
+  const addAssetToTimeline = useCallback(
+    (asset: MediaAsset) => {
+      const clip = assetToClip(asset);
+      commit((p) => ({ ...p, clips: [...p.clips, clip] }));
+      setSelectedClipId(clip.id);
+    },
+    [commit]
+  );
+
+  const insertAssetAt = useCallback(
+    (asset: MediaAsset, index: number) => {
+      const clip = assetToClip(asset);
+      commit((p) => {
+        const clamped = Math.max(0, Math.min(p.clips.length, index));
+        const next = [...p.clips];
+        next.splice(clamped, 0, clip);
+        return { ...p, clips: next };
+      });
+      setSelectedClipId(clip.id);
+      setGlobalNotice(`วาง "${asset.name}" ลงบนไทม์ไลน์แล้ว`);
+    },
+    [commit]
+  );
+
+  const updateClip = useCallback(
+    (id: string, patch: Partial<TimelineClip>) => {
+      commit(
+        (p) => ({
+          ...p,
+          clips: p.clips.map((c) => {
+            if (c.id !== id) return c;
+            const merged = { ...c, ...patch };
+            if (merged.kind === 'image') {
+              merged.trimStartSec = 0;
+              merged.speed = 1;
+              merged.durationSec = Math.max(
+                0.3,
+                Math.min(30, Number((merged.durationSec || 1).toFixed(2)))
+              );
+            } else {
+              const maxStart = Math.max(0, merged.sourceDurationSec - 0.3);
+              merged.trimStartSec = Math.max(
+                0,
+                Math.min(maxStart, Number((merged.trimStartSec || 0).toFixed(2)))
+              );
+              const maxDur = Math.max(0.3, merged.sourceDurationSec - merged.trimStartSec);
+              merged.durationSec = Math.max(
+                0.3,
+                Math.min(maxDur, Number((merged.durationSec || 1).toFixed(2)))
+              );
+              const spd = Number(merged.speed ?? 1);
+              merged.speed = Math.max(
+                0.25,
+                Math.min(4.0, Number.isFinite(spd) && spd > 0 ? Math.round(spd * 100) / 100 : 1)
+              );
+              const vol = Number(merged.volume ?? 1);
+              merged.volume = Math.max(
+                0,
+                Math.min(2.0, Number.isFinite(vol) ? Math.round(vol * 100) / 100 : 1)
+              );
+            }
+            if (typeof merged.transitionDurationSec === 'number') {
+              merged.transitionDurationSec = Math.max(
+                0.15,
+                Math.min(2.5, Number(merged.transitionDurationSec.toFixed(2)))
+              );
+            }
+            return merged;
+          }),
+        }),
+        { mergeKey: `clip-edit-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const moveClip = useCallback(
+    (id: string, dir: 'up' | 'down') => {
+      commit((p) => {
+        const idx = p.clips.findIndex((c) => c.id === id);
+        if (idx === -1) return p;
+        const target = dir === 'up' ? idx - 1 : idx + 1;
+        if (target < 0 || target >= p.clips.length) return p;
+        return { ...p, clips: reorderArrayItem(p.clips, idx, target) };
+      });
+    },
+    [commit]
+  );
+
+  const reorderClip = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      commit((p) => ({
+        ...p,
+        clips: reorderArrayItem(p.clips, fromIndex, toIndex),
+      }));
+    },
+    [commit]
+  );
+
+  const splitClipAtTime = useCallback(
+    (timeSec?: number): boolean => {
+      const targetSec = typeof timeSec === 'number' ? timeSec : playheadSec;
+      const result = splitClipsAtPlayhead(
+        present.clips,
+        targetSec,
+        present.transition,
+        present.transitionDurationSec,
+        present.globalSpeed,
+        () => makeId('clip')
+      );
+      if (!result) {
+        setGlobalNotice('เลื่อนเส้น Playhead ให้อยู่กลางคลิปก่อนกดตัดแบ่ง (✂)');
+        return false;
+      }
+      commit((p) => ({ ...p, clips: result.clips }));
+      setSelectedClipId(result.rightClipId);
+      setGlobalNotice(
+        `ตัดแบ่ง "${result.splitClipName}" ที่ ${targetSec.toFixed(1)}s แล้ว (เลือกท่อนที่ไม่ต้องการแล้วกดลบได้เลย)`
+      );
+      return true;
+    },
+    [
+      commit,
+      playheadSec,
+      present.clips,
+      present.globalSpeed,
+      present.transition,
+      present.transitionDurationSec,
+    ]
+  );
+
+  const duplicateClip = useCallback(
+    (id: string) => {
+      commit((p) => {
+        const idx = p.clips.findIndex((c) => c.id === id);
+        if (idx === -1) return p;
+        const copy: TimelineClip = { ...p.clips[idx], id: makeId('clip') };
+        const next = [...p.clips];
+        next.splice(idx + 1, 0, copy);
+        return { ...p, clips: next };
+      });
+    },
+    [commit]
+  );
+
+  const removeClip = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        clips: p.clips.filter((c) => c.id !== id),
+      }));
+      setSelectedClipId((curr) => (curr === id ? null : curr));
+    },
+    [commit]
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTextFocus(e.target)) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          if (history.past.length > 0) {
+            e.preventDefault();
+            undo();
+          }
+        } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+          if (history.future.length > 0) {
+            e.preventDefault();
+            redo();
+          }
+        } else if (key === 'b' && !e.shiftKey) {
+          if (present.clips.length > 0) {
+            e.preventDefault();
+            setIsPlaying(false);
+            splitClipAtTime();
+          }
+        }
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (e.code === 'Space') {
+          if (present.clips.length > 0 && !(e.target instanceof HTMLButtonElement)) {
+            e.preventDefault();
+            setIsPlaying((prev) => !prev);
+          }
+        } else if (e.key === 'ArrowLeft') {
+          if (present.clips.length > 0) {
+            e.preventDefault();
+            setIsPlaying(false);
+            setPlayheadSec((prev) => Math.max(0, Number((prev - 0.5).toFixed(2))));
+          }
+        } else if (e.key === 'ArrowRight') {
+          if (present.clips.length > 0) {
+            e.preventDefault();
+            setIsPlaying(false);
+            setPlayheadSec((prev) => Number((prev + 0.5).toFixed(2)));
+          }
+        } else if (key === 's' && !(e.target instanceof HTMLButtonElement)) {
+          if (present.clips.length > 0) {
+            e.preventDefault();
+            setIsPlaying(false);
+            splitClipAtTime();
+          }
+        } else if (e.key === 'Delete' && selectedClipId && !(e.target instanceof HTMLButtonElement)) {
+          e.preventDefault();
+          removeClip(selectedClipId);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    history.past.length,
+    history.future.length,
+    present.clips.length,
+    selectedClipId,
+    undo,
+    redo,
+    splitClipAtTime,
+    removeClip,
+  ]);
+
+  const applyAiPlan = useCallback(
+    (plan: AiEditPlan) => {
+      commit((p) => {
+        let nextClips = p.clips;
+        if (plan.clipPlan.length > 0) {
+          const rebuilt: TimelineClip[] = [];
+          for (const rec of plan.clipPlan) {
+            if (!rec.keep) continue;
+            const source = p.clips[rec.clipIndex - 1];
+            if (!source) continue;
+            rebuilt.push({
+              ...source,
+              id: makeId('clip'),
+              trimStartSec: rec.trimStartSec,
+              durationSec: rec.durationSec,
+              captionNote: rec.reason,
+            });
+          }
+          if (rebuilt.length > 0) nextClips = rebuilt;
+        }
+
+        const nextSubtitles =
+          plan.subtitles.length > 0
+            ? plan.subtitles.map((s, idx) => ({
+                id: `ai-sub-${Date.now()}-${idx}`,
+                startSec: s.startSec,
+                endSec: s.endSec,
+                text: s.text,
+              }))
+            : p.subtitles;
+
+        return {
+          ...p,
+          aspect: plan.recommendedAspect,
+          fitMode: plan.recommendedFitMode,
+          transition: plan.recommendedTransition,
+          clips: nextClips,
+          subtitles: nextSubtitles,
+          burnSubtitles: plan.subtitles.length > 0 ? true : p.burnSubtitles,
+        };
+      });
+
+      setGlobalNotice('นำแผนการตัดต่อและซับไตเติลจาก Google AI ไปใช้กับไทม์ไลน์แล้ว (กด Ctrl+Z หรือ ย้อนกลับ เพื่อยกเลิกได้)');
+    },
+    [commit]
+  );
+
+  const addSubtitleCue = useCallback(
+    (startAtSec?: number) => {
+      commit((p) => {
+        const lastEnd = p.subtitles.length > 0 ? p.subtitles[p.subtitles.length - 1].endSec : 0;
+        const start = typeof startAtSec === 'number' ? Math.max(0, startAtSec) : lastEnd;
+        return {
+          ...p,
+          subtitles: [
+            ...p.subtitles,
+            {
+              id: makeId('sub'),
+              startSec: Number(start.toFixed(1)),
+              endSec: Number((start + 3).toFixed(1)),
+              text: 'ข้อความซับไตเติลใหม่',
+            },
+          ],
+        };
+      });
+    },
+    [commit]
+  );
+
+  const updateSubtitleCue = useCallback(
+    (id: string, patch: Partial<SubtitleCue>) => {
+      commit(
+        (p) => ({
+          ...p,
+          subtitles: p.subtitles.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+        }),
+        { mergeKey: `sub-edit-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const removeSubtitleCue = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        subtitles: p.subtitles.filter((s) => s.id !== id),
+      }));
+    },
+    [commit]
+  );
+
+  const createDefaultOverlay = useCallback(
+    (input: { path: string; name: string; mediaUrl: string }): ImageOverlay => ({
+      id: makeId('ov'),
+      path: input.path,
+      name: input.name,
+      mediaUrl: input.mediaUrl,
+      position: 'top-right',
+      scale: 0.22,
+      opacity: 0.92,
+      marginPct: 4,
+      customX: 85,
+      customY: 10,
+      startSec: null,
+      endSec: null,
+      enabled: true,
+    }),
+    []
+  );
+
+  const pickOverlayImage = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const picked = await window.ttmApi.pickOverlayImage();
+    if (!picked) return;
+    const overlay = createDefaultOverlay(picked);
+    commit((p) => ({ ...p, overlays: [...p.overlays, overlay] }));
+    setActiveInspectorTab('overlays');
+    setGlobalNotice(`เพิ่มภาพซ้อน / โลโก้ "${picked.name}" แล้ว`);
+  }, [commit, createDefaultOverlay]);
+
+  const addOverlayFromBrowserFile = useCallback(
+    async (file: File) => {
+      const uploaded = await backend.uploadBrowserOverlayImage(file);
+      const overlay = createDefaultOverlay(uploaded);
+      commit((p) => ({ ...p, overlays: [...p.overlays, overlay] }));
+      setActiveInspectorTab('overlays');
+      setGlobalNotice(`เพิ่มภาพซ้อน / โลโก้ "${uploaded.name}" แล้ว`);
+    },
+    [commit, createDefaultOverlay]
+  );
+
+  const addOverlayFromAsset = useCallback(
+    (asset: MediaAsset) => {
+      const overlay = createDefaultOverlay({
+        path: asset.path,
+        name: asset.name,
+        mediaUrl: asset.mediaUrl,
+      });
+      commit((p) => ({ ...p, overlays: [...p.overlays, overlay] }));
+      setActiveInspectorTab('overlays');
+      setGlobalNotice(`เพิ่ม "${asset.name}" เป็นภาพซ้อนบนวิดีโอแล้ว`);
+    },
+    [commit, createDefaultOverlay]
+  );
+
+  const updateOverlay = useCallback(
+    (id: string, patch: Partial<ImageOverlay>) => {
+      commit(
+        (p) => ({
+          ...p,
+          overlays: p.overlays.map((ov) => {
+            if (ov.id !== id) return ov;
+            const merged: ImageOverlay = { ...ov, ...patch };
+            merged.scale = Math.max(0.05, Math.min(0.85, Number(merged.scale) || 0.2));
+            merged.opacity = Math.max(0.1, Math.min(1, Number(merged.opacity) || 1));
+            merged.marginPct = Math.max(0, Math.min(25, Number(merged.marginPct) || 0));
+            merged.customX = Math.max(0, Math.min(100, Number(merged.customX) || 0));
+            merged.customY = Math.max(0, Math.min(100, Number(merged.customY) || 0));
+            if (merged.startSec !== null) {
+              merged.startSec = Math.max(0, Number(merged.startSec));
+            }
+            if (merged.endSec !== null) {
+              merged.endSec = Math.max(0, Number(merged.endSec));
+            }
+            return merged;
+          }),
+        }),
+        { mergeKey: `ov-edit-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const removeOverlay = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        overlays: p.overlays.filter((ov) => ov.id !== id),
+      }));
+    },
+    [commit]
+  );
+
+  const pickBgmFile = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const picked = await window.ttmApi.pickAudioFile();
+    if (!picked) return;
+    setMusicAnalysis(null);
+    commit((p) => ({
+      ...p,
+      bgm: {
+        path: picked.path,
+        name: picked.name,
+        mediaUrl: picked.mediaUrl,
+        durationSec: picked.durationSec,
+        startSec: 0,
+        volume: 0.35,
+        duckSpeech: true,
+        loop: true,
+      },
+    }));
+    setGlobalNotice(`เพิ่มเพลงประกอบ "${picked.name}" แล้ว (ฟังพร้อมพรีวิวได้ทันที)`);
+  }, [commit]);
+
+  const setBgmFromBrowserFile = useCallback(
+    async (file: File) => {
+      const uploaded = await backend.uploadBrowserAudioFile(file);
+      setMusicAnalysis(null);
+      commit((p) => ({
+        ...p,
+        bgm: {
+          path: uploaded.path,
+          name: uploaded.name,
+          mediaUrl: uploaded.mediaUrl,
+          durationSec: uploaded.durationSec,
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+        },
+      }));
+      setGlobalNotice(`เพิ่มเพลงประกอบ "${uploaded.name}" แล้ว (ฟังพร้อมพรีวิวได้ทันที)`);
+    },
+    [commit]
+  );
+
+  const saveAiSettings = useCallback(
+    async (input: { apiKey?: string; defaultModel?: GeminiModelId }) => {
+      const updated = await backend.saveAiSettings(input);
+      setAiSettings(updated);
+      return updated;
+    },
+    []
+  );
+
+  const saveProject = useCallback(async () => {
+    const data: SavedProjectData = {
+      version: 1,
+      name: present.projectName,
+      aspect: present.aspect,
+      resolution: present.resolution,
+      fitMode: present.fitMode,
+      fps: present.fps,
+      globalSpeed: present.globalSpeed,
+      transition: present.transition,
+      transitionDurationSec: present.transitionDurationSec,
+      clips: present.clips,
+      subtitles: present.subtitles,
+      overlays: present.overlays,
+      bgm: present.bgm,
+    };
+    const savedPath = await backend.saveProjectCompat(data);
+    if (savedPath) {
+      setGlobalNotice(`บันทึกโปรเจกต์ที่ ${savedPath}`);
+    }
+  }, [present]);
+
+  const applyLoadedProject = useCallback(
+    (data: SavedProjectData, loadedAssets: MediaAsset[], missingFiles: string[] = []) => {
+      setMusicAnalysis(null);
+      dispatch({
+        type: 'RESET',
+        snapshot: {
+          ...INITIAL_SNAPSHOT,
+          projectName: data.name || 'FORM_Video',
+          aspect: data.aspect || '9:16',
+          resolution: data.resolution || '1080p',
+          fitMode: data.fitMode || 'pad-blur',
+          fps: data.fps || 30,
+          globalSpeed: data.globalSpeed ?? 1,
+          transition: data.transition || 'fade',
+          transitionDurationSec: data.transitionDurationSec ?? 0.5,
+          clips: data.clips || [],
+          subtitles: data.subtitles || [],
+          overlays: data.overlays || [],
+          bgm: data.bgm || null,
+        },
+      });
+      setAssets(loadedAssets);
+      setSelectedClipId(data.clips?.[0]?.id ?? null);
+      setPlayheadSec(0);
+      if (missingFiles.length > 0) {
+        setGlobalNotice(
+          `เปิดโปรเจกต์ ${data.name} แล้ว (ไม่พบไฟล์ต้นฉบับ ${missingFiles.length} รายการ: ${missingFiles.join(', ')})`
+        );
+      } else {
+        setGlobalNotice(`เปิดโปรเจกต์ ${data.name} เรียบร้อยแล้ว`);
+      }
+    },
+    []
+  );
+
+  const loadProject = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const loaded = await window.ttmApi.loadProjectFile();
+    if (!loaded) return;
+    setRecoveryDraft(null);
+    applyLoadedProject(loaded.data, loaded.assets, loaded.missingFiles ?? []);
+  }, [applyLoadedProject]);
+
+  const loadProjectFromFile = useCallback(
+    async (file: File) => {
+      const loaded = await backend.loadProjectFromFile(file);
+      setRecoveryDraft(null);
+      applyLoadedProject(loaded.data, loaded.assets, loaded.missingFiles);
+    },
+    [applyLoadedProject]
+  );
+
+  const restoreDraft = useCallback(async () => {
+    if (!recoveryDraft) return;
+    try {
+      const loaded = await backend.resolveProjectData(recoveryDraft);
+      setRecoveryDraft(null);
+      applyLoadedProject(loaded.data, loaded.assets, loaded.missingFiles);
+      setGlobalNotice(`กู้คืนงานล่าสุด "${loaded.data.name}" เรียบร้อยแล้ว`);
+    } catch (err) {
+      setGlobalNotice(`ไม่สามารถกู้คืนงานล่าสุดได้: ${(err as Error).message}`);
+    }
+  }, [recoveryDraft, applyLoadedProject]);
+
+  const dismissDraft = useCallback(() => {
+    setRecoveryDraft(null);
+    try {
+      window.localStorage.removeItem(AUTOSAVE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const newProject = useCallback(() => {
+    setIsPlaying(false);
+    setAssets([]);
+    setSelectedClipId(null);
+    setPlayheadSec(0);
+    setLatestAiPlan(null);
+    setMusicAnalysis(null);
+    setRecoveryDraft(null);
+    dispatch({ type: 'RESET', snapshot: INITIAL_SNAPSHOT });
+    try {
+      window.localStorage.removeItem(AUTOSAVE_KEY);
+    } catch {
+      // ignore
+    }
+    setGlobalNotice('สร้างโปรเจกต์ใหม่เรียบร้อยแล้ว');
+  }, []);
+
+  // Auto-save working draft to localStorage (debounced 800ms)
+  useEffect(() => {
+    const hasContent =
+      present.clips.length > 0 ||
+      present.subtitles.length > 0 ||
+      present.overlays.length > 0 ||
+      present.bgm !== null;
+    if (!hasContent) return;
+
+    const timer = window.setTimeout(() => {
+      const draft: SavedProjectData = {
+        version: 1,
+        name: present.projectName,
+        aspect: present.aspect,
+        resolution: present.resolution,
+        fitMode: present.fitMode,
+        fps: present.fps,
+        globalSpeed: present.globalSpeed,
+        transition: present.transition,
+        transitionDurationSec: present.transitionDurationSec,
+        clips: present.clips,
+        subtitles: present.subtitles,
+        overlays: present.overlays,
+        bgm: present.bgm,
+      };
+      try {
+        window.localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(draft));
+      } catch {
+        // ignore quota errors
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [present]);
+
+  const selectedClip = useMemo(
+    () => present.clips.find((c) => c.id === selectedClipId) ?? present.clips[0] ?? null,
+    [present.clips, selectedClipId]
+  );
+
+  const { totalDurationSec, totalOverlapSec } = useMemo(() => {
+    const computed = computeTimelineSegments(
+      present.clips,
+      present.transition,
+      present.transitionDurationSec,
+      present.globalSpeed
+    );
+    return {
+      totalDurationSec: Number(computed.totalDurationSec.toFixed(2)),
+      totalOverlapSec: Number(computed.totalOverlapSec.toFixed(2)),
+    };
+  }, [present.clips, present.transition, present.transitionDurationSec, present.globalSpeed]);
+
+  useEffect(() => {
+    setPlayheadSec((prev) => {
+      if (totalDurationSec <= 0) return 0;
+      return Math.min(prev, totalDurationSec);
+    });
+  }, [totalDurationSec]);
+
+  return (
+    <ProjectContext.Provider
+      value={{
+        isElectron,
+        hasBackend,
+        activeInspectorTab,
+        setActiveInspectorTab,
+        isPlaying,
+        setIsPlaying,
+        projectName: present.projectName,
+        setProjectName,
+        assets,
+        clips: present.clips,
+        selectedClipId,
+        setSelectedClipId,
+        selectedClip,
+        playheadSec,
+        setPlayheadSec,
+        totalDurationSec,
+        totalOverlapSec,
+        aspect: present.aspect,
+        setAspect,
+        resolution: present.resolution,
+        setResolution,
+        fitMode: present.fitMode,
+        setFitMode,
+        fps: present.fps,
+        setFps,
+        globalSpeed: present.globalSpeed,
+        setGlobalSpeed,
+        applySpeedToAllClips,
+        transition: present.transition,
+        setTransition,
+        transitionDurationSec: present.transitionDurationSec,
+        setTransitionDurationSec,
+        encodePreset: present.encodePreset,
+        setEncodePreset,
+        applyPlatformPreset,
+        subtitles: present.subtitles,
+        setSubtitles,
+        burnSubtitles: present.burnSubtitles,
+        setBurnSubtitles,
+        subtitleFontSize: present.subtitleFontSize,
+        setSubtitleFontSize,
+        overlays: present.overlays,
+        bgm: present.bgm,
+        setBgm,
+        musicAnalysis,
+        setMusicAnalysis,
+        aiSettings,
+        latestAiPlan,
+        setLatestAiPlan,
+        globalNotice,
+        setGlobalNotice,
+        canUndo,
+        canRedo,
+        undoCount: history.past.length,
+        redoCount: history.future.length,
+        undo,
+        redo,
+        importFromDialog,
+        importFiles,
+        removeAsset,
+        addAssetToTimeline,
+        insertAssetAt,
+        updateClip,
+        moveClip,
+        reorderClip,
+        splitClipAtTime,
+        duplicateClip,
+        removeClip,
+        applyAiPlan,
+        addSubtitleCue,
+        updateSubtitleCue,
+        removeSubtitleCue,
+        pickOverlayImage,
+        addOverlayFromBrowserFile,
+        addOverlayFromAsset,
+        updateOverlay,
+        removeOverlay,
+        pickBgmFile,
+        setBgmFromBrowserFile,
+        refreshAiSettings,
+        saveAiSettings,
+        saveProject,
+        loadProject,
+        loadProjectFromFile,
+        newProject,
+        hasRecoveryDraft: Boolean(recoveryDraft) && present.clips.length === 0,
+        recoveryDraftName: recoveryDraft?.name || 'งานล่าสุด',
+        restoreDraft,
+        dismissDraft,
+      }}
+    >
+      {children}
+    </ProjectContext.Provider>
+  );
+};
+
+export function useProject(): ProjectContextValue {
+  const ctx = React.useContext(ProjectContext);
+  if (!ctx) throw new Error('useProject must be used inside ProjectProvider');
+  return ctx;
+}

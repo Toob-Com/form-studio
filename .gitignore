@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.env
+.env.local
+.env.*.local
+!.env.example
+*.mp4
+*.log
+*.ttmproj.json
+.DS_Store
+Thumbs.db
