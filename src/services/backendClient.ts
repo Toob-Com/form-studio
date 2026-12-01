@@ -254,14 +254,35 @@ export async function runExport(
       void fetch(`/api/export/cancel/${jobId}`, { method: 'POST' });
     });
 
+    let consecutivePollErrors = 0;
     while (!cancelled) {
-      await new Promise((r) => setTimeout(r, 400));
-      const statusRes = await apiJson<{
+      await new Promise((r) => setTimeout(r, 600));
+      let statusRes: {
         status: 'running' | 'done' | 'error' | 'cancelled';
         progress: ExportProgress;
         result?: ExportResult & { downloadUrl: string };
         error?: string;
-      }>(`/api/export/status/${jobId}`);
+      };
+      try {
+        statusRes = await apiJson<{
+          status: 'running' | 'done' | 'error' | 'cancelled';
+          progress: ExportProgress;
+          result?: ExportResult & { downloadUrl: string };
+          error?: string;
+        }>(`/api/export/status/${jobId}`);
+        consecutivePollErrors = 0;
+      } catch (err) {
+        const msg = (err as Error).message || '';
+        // Retry briefly on transient proxy/worker blips, but fail immediately on auth expiry
+        if (msg.includes('เซสชัน') || msg.includes('เข้าสู่ระบบ')) {
+          throw err;
+        }
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 4) {
+          throw err;
+        }
+        continue;
+      }
 
       if (statusRes.progress) {
         onProgress(statusRes.progress);

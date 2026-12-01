@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type http from 'node:http';
 import { AuthService, resolveTtmcProtocol } from '../electron/authService';
+import { getBinaryPaths } from '../electron/videoEngine';
 import { createWebAppServer } from '../electron/webServer';
 
 describe('production webServer + TTMC Auth & SSO (Plesk Node.js)', () => {
@@ -410,4 +414,139 @@ describe('TTMC POST /api RPC protocol (www.form-ttm.com) + Form POST SSO', () =>
     expect(badFormRes.status).toBe(302);
     expect(badFormRes.headers.get('location')).toContain('auth_error=sso_invalid');
   });
+});
+
+describe('multi-worker Plesk Passenger persistence (upload + export status + download across workers)', () => {
+  it('uploads on Worker A, streams/polls status/downloads exported MP4 on Worker B without Export job not found', async () => {
+    const sharedWorkDir = await fs.mkdtemp(path.join(os.tmpdir(), 'form-studio-multiworker-'));
+    const projectRoot = path.resolve(__dirname, '..');
+    const authA = new AuthService({ authRequired: false });
+    const authB = new AuthService({ authRequired: false });
+
+    const workerA = createWebAppServer(projectRoot, { authService: authA, workDir: sharedWorkDir });
+    const workerB = createWebAppServer(projectRoot, { authService: authB, workDir: sharedWorkDir });
+
+    await Promise.all([
+      new Promise<void>((r) => workerA.listen(0, '127.0.0.1', () => r())),
+      new Promise<void>((r) => workerB.listen(0, '127.0.0.1', () => r())),
+    ]);
+
+    const urlA = `http://127.0.0.1:${(workerA.address() as AddressInfo).port}`;
+    const urlB = `http://127.0.0.1:${(workerB.address() as AddressInfo).port}`;
+
+    try {
+      // Generate a real tiny PNG via FFmpeg
+      const pngPath = path.join(sharedWorkDir, 'sample.png');
+      const { ffmpegPath } = getBinaryPaths();
+      const gen = spawnSync(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=0x163832:s=360x640:d=1',
+        '-frames:v',
+        '1',
+        pngPath,
+      ]);
+      expect(gen.status).toBe(0);
+      const pngBytes = await fs.readFile(pngPath);
+
+      // 1. Upload image to Worker A
+      const uploadRes = await fetch(`${urlA}/api/media/upload`, {
+        method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent('clinic_card.png') },
+        body: pngBytes,
+      });
+      expect(uploadRes.status).toBe(200);
+      const asset = (await uploadRes.json()) as {
+        id: string;
+        path: string;
+        name: string;
+        mediaUrl: string;
+        width: number;
+        height: number;
+      };
+
+      // 2. Stream uploaded asset from Worker B (cold RAM map!)
+      const streamRes = await fetch(`${urlB}${asset.mediaUrl}`);
+      expect(streamRes.status).toBe(200);
+      expect((await streamRes.arrayBuffer()).byteLength).toBeGreaterThan(100);
+
+      // 3. Start Export on Worker A
+      const startRes = await fetch(`${urlA}/api/export/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'multiworker_test.mp4',
+          clips: [
+            {
+              id: 'clip-1',
+              assetId: asset.id,
+              path: asset.path,
+              name: asset.name,
+              kind: 'image',
+              sourceDurationSec: 4,
+              trimStartSec: 0,
+              durationSec: 1.0,
+              width: asset.width,
+              height: asset.height,
+              fps: 30,
+              hasAudio: false,
+              mediaUrl: asset.mediaUrl,
+            },
+          ],
+          aspect: '9:16',
+          resolution: '720p',
+          fitMode: 'crop',
+          fps: 30,
+          transition: 'cut',
+          transitionDurationSec: 0.4,
+          encodePreset: 'fast',
+          subtitles: [],
+          burnSubtitles: false,
+          subtitleFontSize: 24,
+          bgm: null,
+        }),
+      });
+      expect(startRes.status).toBe(200);
+      const { jobId } = (await startRes.json()) as { jobId: string };
+      expect(jobId).toBeTruthy();
+
+      // 4. Poll Export status EXCLUSIVELY on Worker B (must NEVER return 404 Export job not found!)
+      let finalStatus: {
+        status: string;
+        result?: { downloadUrl: string; sizeBytes: number };
+        error?: string;
+      } | null = null;
+      for (let i = 0; i < 40; i++) {
+        const statusRes = await fetch(`${urlB}/api/export/status/${jobId}`);
+        expect(statusRes.status).toBe(200);
+        const body = (await statusRes.json()) as {
+          status: string;
+          result?: { downloadUrl: string; sizeBytes: number };
+          error?: string;
+        };
+        if (body.status === 'done' || body.status === 'error') {
+          finalStatus = body;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      expect(finalStatus?.status).toBe('done');
+      expect(finalStatus?.result?.downloadUrl).toBe(`/api/export/download/${jobId}`);
+
+      // 5. Download finished MP4 from Worker B
+      const dlRes = await fetch(`${urlB}${finalStatus!.result!.downloadUrl}`);
+      expect(dlRes.status).toBe(200);
+      expect(dlRes.headers.get('content-disposition')).toContain('multiworker_test.mp4');
+      expect((await dlRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => workerA.close(() => r())),
+        new Promise<void>((r) => workerB.close(() => r())),
+      ]);
+      await fs.rm(sharedWorkDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 30000);
 });

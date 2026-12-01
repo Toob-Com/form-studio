@@ -29,18 +29,28 @@ import {
   renderProjectVideo,
 } from './videoEngine';
 
-interface ExportJobState {
+interface PersistedExportJob {
+  jobId: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
   progress: ExportProgress;
   createdAt: number;
+  updatedAt: number;
+  fileName: string;
+  outputPath: string;
   result?: ExportResult & { downloadUrl: string };
   error?: string;
+}
+
+interface ExportJobState extends PersistedExportJob {
   cancel?: () => void;
 }
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
 
 export interface WebApiBridgeOptions {
   isProductionServer?: boolean;
   authService?: AuthService;
+  workDir?: string;
 }
 
 function getDevUserDataDir(workDir: string, isProductionServer: boolean): string {
@@ -207,9 +217,11 @@ export function createDevApiMiddleware(
   const isProd = Boolean(options.isProductionServer);
   dotenv.config({ path: path.join(projectRoot, '.env'), override: !isProd });
 
-  const workDir = process.env.FORM_WORK_DIR
-    ? path.resolve(process.env.FORM_WORK_DIR)
-    : path.join(os.tmpdir(), 'thai-edit-web-bridge');
+  const workDir = options.workDir
+    ? path.resolve(options.workDir)
+    : process.env.FORM_WORK_DIR
+      ? path.resolve(process.env.FORM_WORK_DIR)
+      : path.join(os.tmpdir(), 'thai-edit-web-bridge');
   const uploadDir = path.join(workDir, 'uploads');
   const exportDir = path.join(workDir, 'exports');
 
@@ -225,6 +237,76 @@ export function createDevApiMiddleware(
   const uploadedMedia = new Map<string, string>();
   const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
   const exportJobs = new Map<string, ExportJobState>();
+
+  const getJobFilePath = (jobId: string): string | null => {
+    if (!SAFE_ID_RE.test(jobId)) return null;
+    const candidate = path.join(exportDir, `${jobId}.job.json`);
+    return isPathInsideDir(candidate, exportDir) ? candidate : null;
+  };
+
+  const getCancelFlagPath = (jobId: string): string | null => {
+    if (!SAFE_ID_RE.test(jobId)) return null;
+    const candidate = path.join(exportDir, `${jobId}.cancel`);
+    return isPathInsideDir(candidate, exportDir) ? candidate : null;
+  };
+
+  const persistJobState = async (job: ExportJobState): Promise<void> => {
+    const jobFile = getJobFilePath(job.jobId);
+    if (!jobFile) return;
+    const snapshot: PersistedExportJob = {
+      jobId: job.jobId,
+      status: job.status,
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+      fileName: job.fileName,
+      outputPath: job.outputPath,
+      progress: job.progress,
+      result: job.result,
+      error: job.error,
+    };
+    const payload = JSON.stringify(snapshot);
+    const tmpFile = `${jobFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fsp.mkdir(exportDir, { recursive: true });
+      await fsp.writeFile(tmpFile, payload, 'utf8');
+      await fsp.rename(tmpFile, jobFile);
+    } catch {
+      await fsp.unlink(tmpFile).catch(() => {});
+      await fsp.writeFile(jobFile, payload, 'utf8').catch(() => {});
+    }
+  };
+
+  const readPersistedJob = async (jobId: string): Promise<PersistedExportJob | null> => {
+    const jobFile = getJobFilePath(jobId);
+    if (!jobFile) return null;
+    try {
+      const raw = await fsp.readFile(jobFile, 'utf8');
+      return JSON.parse(raw) as PersistedExportJob;
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveUploadedMediaPath = (assetId: string): string | undefined => {
+    if (!assetId) return undefined;
+    const cached = uploadedMedia.get(assetId);
+    if (cached) return cached;
+    if (!SAFE_ID_RE.test(assetId)) return undefined;
+    try {
+      const entries = fs.readdirSync(uploadDir);
+      const prefix = `${assetId}.`;
+      const match = entries.find((name) => name.startsWith(prefix) || name === assetId);
+      if (!match) return undefined;
+      const full = path.join(uploadDir, match);
+      if (isPathInsideDir(full, uploadDir)) {
+        uploadedMedia.set(assetId, full);
+        return full;
+      }
+    } catch {
+      // uploadDir may not exist yet
+    }
+    return undefined;
+  };
 
   // Periodic temp-file cleanup so long-running web servers don't fill disk
   const cleanupTempDir = async (dir: string) => {
@@ -274,7 +356,7 @@ export function createDevApiMiddleware(
 
   const mapClipPathsToServer = (clips: TimelineClip[]): TimelineClip[] =>
     clips.map((clip) => {
-      const mapped = uploadedMedia.get(clip.assetId);
+      const mapped = resolveUploadedMediaPath(clip.assetId);
       const target = mapped ?? clip.path;
       return { ...clip, path: assertServerAllowedPath(target, 'คลิป') };
     });
@@ -284,7 +366,7 @@ export function createDevApiMiddleware(
       let target = ov.path;
       if (ov.mediaUrl?.startsWith('/api/media/stream/')) {
         const mediaId = ov.mediaUrl.slice('/api/media/stream/'.length);
-        const mapped = uploadedMedia.get(mediaId);
+        const mapped = resolveUploadedMediaPath(mediaId);
         if (mapped) target = mapped;
       }
       return { ...ov, path: assertServerAllowedPath(target, 'ภาพซ้อน') };
@@ -295,7 +377,7 @@ export function createDevApiMiddleware(
     let target = bgm.path;
     if (bgm.mediaUrl?.startsWith('/api/media/stream/')) {
       const mediaId = bgm.mediaUrl.slice('/api/media/stream/'.length);
-      const mapped = uploadedMedia.get(mediaId);
+      const mapped = resolveUploadedMediaPath(mediaId);
       if (mapped) target = mapped;
     }
     return { ...bgm, path: assertServerAllowedPath(target, 'เพลงประกอบ') };
@@ -306,7 +388,7 @@ export function createDevApiMiddleware(
     let target = outro.logoPath;
     if (outro.logoMediaUrl?.startsWith('/api/media/stream/')) {
       const mediaId = outro.logoMediaUrl.slice('/api/media/stream/'.length);
-      const mapped = uploadedMedia.get(mediaId);
+      const mapped = resolveUploadedMediaPath(mediaId);
       if (mapped) target = mapped;
     }
     return { ...outro, logoPath: assertServerAllowedPath(target, 'โลโก้ปิดท้าย') };
@@ -545,7 +627,7 @@ export function createDevApiMiddleware(
 
       if (req.method === 'GET' && pathname.startsWith('/api/media/stream/')) {
         const assetId = pathname.slice('/api/media/stream/'.length);
-        const filePath = uploadedMedia.get(assetId);
+        const filePath = resolveUploadedMediaPath(assetId);
         if (!filePath) {
           sendJson(res, 404, { error: 'Media asset not found' });
           return;
@@ -752,9 +834,14 @@ export function createDevApiMiddleware(
         );
         const outPath = path.join(exportDir, `${jobId}.mp4`);
 
+        const now = Date.now();
         const job: ExportJobState = {
+          jobId,
           status: 'running',
-          createdAt: Date.now(),
+          createdAt: now,
+          updatedAt: now,
+          fileName,
+          outputPath: outPath,
           progress: { percent: 1, elapsedSec: 0, message: 'กำลังเริ่มต้นเรนเดอร์...' },
         };
         exportJobs.set(jobId, job);
@@ -768,16 +855,45 @@ export function createDevApiMiddleware(
           outputPath: outPath,
         };
 
+        // Persist job metadata to disk BEFORE returning jobId so multi-worker hosts
+        // (e.g. Plesk Phusion Passenger) can serve /status and /download from ANY worker.
+        await persistJobState(job);
+
+        let lastPersistAt = now;
+        const cancelFlagFile = getCancelFlagPath(jobId);
+        const cancelWatcher = setInterval(() => {
+          if (job.status !== 'running') {
+            clearInterval(cancelWatcher);
+            return;
+          }
+          if (cancelFlagFile && fs.existsSync(cancelFlagFile)) {
+            job.status = 'cancelled';
+            job.updatedAt = Date.now();
+            job.cancel?.();
+            clearInterval(cancelWatcher);
+            void persistJobState(job);
+          }
+        }, 500);
+        cancelWatcher.unref?.();
+
         void renderProjectVideo(
           exportReq,
           (progress) => {
+            if (job.status !== 'running') return;
             job.progress = progress;
+            const ts = Date.now();
+            job.updatedAt = ts;
+            if (ts - lastPersistAt >= 350 || progress.percent >= 99) {
+              lastPersistAt = ts;
+              void persistJobState(job);
+            }
           },
           (cancelFn) => {
             job.cancel = cancelFn;
           }
         )
-          .then((result) => {
+          .then(async (result) => {
+            clearInterval(cancelWatcher);
             if (job.status === 'cancelled') return;
             exportFiles.set(jobId, {
               filePath: result.outputPath,
@@ -785,15 +901,25 @@ export function createDevApiMiddleware(
               createdAt: Date.now(),
             });
             job.status = 'done';
+            job.updatedAt = Date.now();
+            job.progress = {
+              percent: 100,
+              elapsedSec: result.durationSec,
+              message: 'ส่งออกวิดีโอเสร็จสมบูรณ์!',
+            };
             job.result = {
               ...result,
               downloadUrl: `/api/export/download/${jobId}`,
             };
+            await persistJobState(job);
           })
-          .catch((err: unknown) => {
+          .catch(async (err: unknown) => {
+            clearInterval(cancelWatcher);
             if (job.status === 'cancelled') return;
             job.status = 'error';
+            job.updatedAt = Date.now();
             job.error = (err as Error).message;
+            await persistJobState(job);
           });
 
         sendJson(res, 200, { jobId });
@@ -802,9 +928,20 @@ export function createDevApiMiddleware(
 
       if (req.method === 'GET' && pathname.startsWith('/api/export/status/')) {
         const jobId = pathname.slice('/api/export/status/'.length);
-        const job = exportJobs.get(jobId);
+        const memJob = exportJobs.get(jobId);
+        const job: PersistedExportJob | ExportJobState | null =
+          memJob ?? (await readPersistedJob(jobId));
         if (!job) {
           sendJson(res, 404, { error: 'Export job not found' });
+          return;
+        }
+        // Guard against zombie job if another Passenger worker was killed mid-render
+        if (!memJob && job.status === 'running' && Date.now() - job.updatedAt > 5 * 60 * 1000) {
+          sendJson(res, 200, {
+            status: 'error',
+            progress: job.progress,
+            error: 'โปรเซสเรนเดอร์บนเซิร์ฟเวอร์ถูกหยุดชั่วคราว กรุณากดส่งออกใหม่อีกครั้ง',
+          });
           return;
         }
         sendJson(res, 200, {
@@ -818,10 +955,26 @@ export function createDevApiMiddleware(
 
       if (req.method === 'POST' && pathname.startsWith('/api/export/cancel/')) {
         const jobId = pathname.slice('/api/export/cancel/'.length);
-        const job = exportJobs.get(jobId);
-        if (job?.cancel) {
-          job.status = 'cancelled';
-          job.cancel();
+        const memJob = exportJobs.get(jobId);
+        if (memJob) {
+          memJob.status = 'cancelled';
+          memJob.updatedAt = Date.now();
+          memJob.cancel?.();
+          await persistJobState(memJob);
+        } else {
+          const cancelFlagFile = getCancelFlagPath(jobId);
+          if (cancelFlagFile) {
+            await fsp.mkdir(exportDir, { recursive: true });
+            await fsp.writeFile(cancelFlagFile, '1', 'utf8').catch(() => {});
+          }
+          const persisted = await readPersistedJob(jobId);
+          if (persisted && persisted.status === 'running') {
+            await persistJobState({
+              ...persisted,
+              status: 'cancelled',
+              updatedAt: Date.now(),
+            });
+          }
         }
         sendJson(res, 200, { ok: true });
         return;
@@ -829,7 +982,23 @@ export function createDevApiMiddleware(
 
       if (req.method === 'GET' && pathname.startsWith('/api/export/download/')) {
         const jobId = pathname.slice('/api/export/download/'.length);
-        const entry = exportFiles.get(jobId);
+        let entry = exportFiles.get(jobId);
+        if (!entry) {
+          const persisted = await readPersistedJob(jobId);
+          if (persisted?.outputPath && isPathInsideDir(persisted.outputPath, exportDir)) {
+            try {
+              await fsp.access(persisted.outputPath);
+              entry = {
+                filePath: persisted.outputPath,
+                fileName: persisted.fileName || `form-studio-${jobId}.mp4`,
+                createdAt: persisted.createdAt,
+              };
+              exportFiles.set(jobId, entry);
+            } catch {
+              // file missing
+            }
+          }
+        }
         if (!entry) {
           sendJson(res, 404, { error: 'Exported file not found' });
           return;
