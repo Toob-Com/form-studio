@@ -4,19 +4,58 @@ import type { AuthSessionStatus, AuthUser } from '../shared/types';
 
 export const SESSION_COOKIE_NAME = 'form_studio_session';
 
+export type TtmcAuthProtocol = 'rest' | 'ttmc-rpc';
+
 export interface AuthServiceConfig {
   authRequired: boolean;
   sessionSecret?: string;
   sessionTtlHours?: number;
+  ttmcProtocol?: TtmcAuthProtocol;
   ttmcBaseUrl?: string;
   ttmcLoginUrl?: string;
   ttmcVerifyUrl?: string;
   ttmcPortalUrl?: string;
+  ttmcLoginAction?: string;
+  ttmcVerifyAction?: string;
   ttmcLoginField?: 'email' | 'username' | 'both';
   ttmcApiKey?: string;
   allowedRoles?: string[];
   fallbackUsersRaw?: string;
   fetchImpl?: typeof fetch;
+}
+
+export function resolveTtmcProtocol(
+  rawProtocol: string | undefined,
+  baseUrl?: string,
+  loginUrl?: string,
+  verifyUrl?: string
+): TtmcAuthProtocol {
+  const cleaned = rawProtocol?.trim().toLowerCase();
+  if (cleaned === 'ttmc-rpc' || cleaned === 'rpc') return 'ttmc-rpc';
+  if (cleaned === 'rest') return 'rest';
+
+  const looksLikeRpcEndpoint = (u?: string) => Boolean(u && /\/api\/?$/i.test(u.trim()));
+  if (looksLikeRpcEndpoint(loginUrl) || looksLikeRpcEndpoint(verifyUrl)) {
+    return 'ttmc-rpc';
+  }
+  if (baseUrl && /form-ttm\.com/i.test(baseUrl) && !loginUrl && !verifyUrl) {
+    return 'ttmc-rpc';
+  }
+  return 'rest';
+}
+
+function buildRpcApiUrl(baseUrl: string): string {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  return /\/api$/i.test(clean) ? clean : `${clean}/api`;
+}
+
+function buildDefaultPortalUrl(baseUrl: string, protocol: TtmcAuthProtocol): string {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (protocol === 'ttmc-rpc') {
+    const root = clean.replace(/\/api$/i, '');
+    return `${root}/admin.html`;
+  }
+  return clean;
 }
 
 export class AuthError extends Error {
@@ -112,17 +151,30 @@ export function extractTokenFromTtmcPayload(payload: unknown): string | null {
   return null;
 }
 
-export function extractUserFromTtmcPayload(payload: unknown): AuthUser | null {
+function getUserRecordFromPayload(payload: unknown): Record<string, unknown> | null {
   const root = asRecord(payload);
   if (!root) return null;
   const data = asRecord(root.data);
-  const userObj =
+  return (
     asRecord(root.user) ??
     asRecord(data?.user) ??
     asRecord(root.profile) ??
     asRecord(data?.profile) ??
     (data && (data.id !== undefined || data.email || data.username || data.name) ? data : null) ??
-    (root.id !== undefined || root.email || root.username || root.name ? root : null);
+    (root.id !== undefined || root.email || root.username || root.name ? root : null)
+  );
+}
+
+export function isUserSuspendedInPayload(payload: unknown): boolean {
+  const userObj = getUserRecordFromPayload(payload);
+  if (!userObj) return false;
+  return userObj.isActive === 0 || userObj.isActive === false || userObj.is_active === 0 || userObj.is_active === false;
+}
+
+export function extractUserFromTtmcPayload(payload: unknown): AuthUser | null {
+  const root = asRecord(payload);
+  if (!root) return null;
+  const userObj = getUserRecordFromPayload(payload);
 
   if (!userObj) return null;
 
@@ -149,8 +201,6 @@ export function extractUserFromTtmcPayload(payload: unknown): AuthUser | null {
     userObj.roles,
     userObj.user_role,
     userObj.userRole,
-    userObj.permission,
-    userObj.permissions,
     root.role,
     root.roles,
   ]);
@@ -199,11 +249,32 @@ export function buildAuthConfigFromEnv(isProductionServer: boolean): AuthService
       : isProductionServer;
 
   const baseUrl = process.env.TTMC_AUTH_BASE_URL?.trim().replace(/\/+$/, '') || undefined;
+  const rawLoginUrl = process.env.TTMC_LOGIN_URL?.trim() || undefined;
+  const rawVerifyUrl = process.env.TTMC_VERIFY_URL?.trim() || undefined;
+  const protocol = resolveTtmcProtocol(
+    process.env.TTMC_AUTH_PROTOCOL,
+    baseUrl,
+    rawLoginUrl,
+    rawVerifyUrl
+  );
+
   const loginUrl =
-    process.env.TTMC_LOGIN_URL?.trim() || (baseUrl ? `${baseUrl}/api/auth/login` : undefined);
+    rawLoginUrl ||
+    (baseUrl
+      ? protocol === 'ttmc-rpc'
+        ? buildRpcApiUrl(baseUrl)
+        : `${baseUrl}/api/auth/login`
+      : undefined);
   const verifyUrl =
-    process.env.TTMC_VERIFY_URL?.trim() || (baseUrl ? `${baseUrl}/api/auth/me` : undefined);
-  const portalUrl = process.env.TTMC_PORTAL_URL?.trim() || baseUrl;
+    rawVerifyUrl ||
+    (baseUrl
+      ? protocol === 'ttmc-rpc'
+        ? buildRpcApiUrl(baseUrl)
+        : `${baseUrl}/api/auth/me`
+      : undefined);
+  const portalUrl =
+    process.env.TTMC_PORTAL_URL?.trim() ||
+    (baseUrl ? buildDefaultPortalUrl(baseUrl, protocol) : undefined);
 
   const loginFieldRaw = process.env.TTMC_LOGIN_FIELD?.trim().toLowerCase();
   const ttmcLoginField: 'email' | 'username' | 'both' =
@@ -215,10 +286,13 @@ export function buildAuthConfigFromEnv(isProductionServer: boolean): AuthService
     authRequired,
     sessionSecret: process.env.SESSION_SECRET?.trim() || undefined,
     sessionTtlHours: Math.max(1, Number(process.env.SESSION_TTL_HOURS) || 24),
+    ttmcProtocol: protocol,
     ttmcBaseUrl: baseUrl,
     ttmcLoginUrl: loginUrl,
     ttmcVerifyUrl: verifyUrl,
     ttmcPortalUrl: portalUrl,
+    ttmcLoginAction: process.env.TTMC_LOGIN_ACTION?.trim() || undefined,
+    ttmcVerifyAction: process.env.TTMC_VERIFY_ACTION?.trim() || undefined,
     ttmcLoginField,
     ttmcApiKey: process.env.TTMC_API_KEY?.trim() || undefined,
     allowedRoles,
@@ -233,6 +307,12 @@ export class AuthService {
   private readonly allowedRoles: string[];
   private readonly fallbackUsers: Array<{ username: string; password: string; roles: string[] }>;
   private readonly fetchFn: typeof fetch;
+  private readonly protocol: TtmcAuthProtocol;
+  private readonly loginUrl?: string;
+  private readonly verifyUrl?: string;
+  private readonly portalUrl?: string;
+  private readonly loginAction: string;
+  private readonly verifyAction: string;
 
   constructor(config: AuthServiceConfig) {
     this.config = config;
@@ -240,6 +320,33 @@ export class AuthService {
     this.allowedRoles = normalizeRoles(config.allowedRoles ?? []);
     this.fallbackUsers = parseFallbackUsers(config.fallbackUsersRaw);
     this.fetchFn = config.fetchImpl ?? fetch;
+
+    const cleanBase = config.ttmcBaseUrl?.trim().replace(/\/+$/, '') || undefined;
+    this.protocol = resolveTtmcProtocol(
+      config.ttmcProtocol,
+      cleanBase,
+      config.ttmcLoginUrl,
+      config.ttmcVerifyUrl
+    );
+    this.loginUrl =
+      config.ttmcLoginUrl?.trim() ||
+      (cleanBase
+        ? this.protocol === 'ttmc-rpc'
+          ? buildRpcApiUrl(cleanBase)
+          : `${cleanBase}/api/auth/login`
+        : undefined);
+    this.verifyUrl =
+      config.ttmcVerifyUrl?.trim() ||
+      (cleanBase
+        ? this.protocol === 'ttmc-rpc'
+          ? buildRpcApiUrl(cleanBase)
+          : `${cleanBase}/api/auth/me`
+        : undefined);
+    this.portalUrl =
+      config.ttmcPortalUrl?.trim() ||
+      (cleanBase ? buildDefaultPortalUrl(cleanBase, this.protocol) : undefined);
+    this.loginAction = config.ttmcLoginAction?.trim() || 'admin/authenticate';
+    this.verifyAction = config.ttmcVerifyAction?.trim() || 'admin/getMyProfile';
 
     if (config.sessionSecret && config.sessionSecret.length >= 16) {
       this.secret = config.sessionSecret;
@@ -259,7 +366,7 @@ export class AuthService {
   }
 
   isTtmcConfigured(): boolean {
-    return Boolean(this.config.ttmcLoginUrl || this.config.ttmcVerifyUrl);
+    return Boolean(this.loginUrl || this.verifyUrl);
   }
 
   private signValue(encodedPayload: string): string {
@@ -321,7 +428,7 @@ export class AuthService {
       authenticated: !this.config.authRequired || Boolean(user),
       user,
       ttmcConfigured: this.isTtmcConfigured(),
-      portalUrl: this.config.ttmcPortalUrl,
+      portalUrl: this.portalUrl,
       allowedRoles: this.allowedRoles,
     };
   }
@@ -386,7 +493,7 @@ export class AuthService {
     if (!cleaned) {
       throw new AuthError(400, 'missing_token', 'ไม่พบ Token สำหรับยืนยันตัวตนจาก TTMC');
     }
-    if (!this.config.ttmcVerifyUrl) {
+    if (!this.verifyUrl) {
       throw new AuthError(
         503,
         'ttmc_not_configured',
@@ -396,10 +503,20 @@ export class AuthService {
 
     let res: Response;
     try {
-      res = await this.fetchFn(this.config.ttmcVerifyUrl, {
-        method: 'GET',
-        headers: this.buildTtmcHeaders(cleaned),
-      });
+      res =
+        this.protocol === 'ttmc-rpc'
+          ? await this.fetchFn(this.verifyUrl, {
+              method: 'POST',
+              headers: this.buildTtmcHeaders(cleaned),
+              body: JSON.stringify({
+                action: this.verifyAction,
+                token: cleaned,
+              }),
+            })
+          : await this.fetchFn(this.verifyUrl, {
+              method: 'GET',
+              headers: this.buildTtmcHeaders(cleaned),
+            });
     } catch (err) {
       throw new AuthError(
         502,
@@ -408,15 +525,36 @@ export class AuthService {
       );
     }
 
-    if (!res.ok) {
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok || payload?.ok === false) {
+      const apiMsg =
+        typeof payload?.message === 'string'
+          ? payload.message
+          : typeof payload?.error === 'string'
+            ? payload.error
+            : '';
+      if (res.status === 403) {
+        throw new AuthError(
+          403,
+          'account_suspended',
+          apiMsg || 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+        );
+      }
       throw new AuthError(
         401,
         'sso_invalid',
-        'ลิงก์ SSO หรือ Token จาก TTMC ไม่ถูกต้องหรือหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่'
+        apiMsg || 'ลิงก์ SSO หรือ Token จาก TTMC ไม่ถูกต้องหรือหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่'
       );
     }
 
-    const payload = (await res.json().catch(() => null)) as unknown;
+    if (isUserSuspendedInPayload(payload)) {
+      throw new AuthError(
+        403,
+        'account_suspended',
+        'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+      );
+    }
+
     const user = extractUserFromTtmcPayload(payload);
     if (!user) {
       throw new AuthError(
@@ -435,18 +573,26 @@ export class AuthService {
     }
 
     // 1. Primary path: Authenticate directly against TTMC Login API
-    if (this.config.ttmcLoginUrl) {
-      const field = this.config.ttmcLoginField ?? 'email';
+    if (this.loginUrl) {
       const bodyPayload =
-        field === 'both'
-          ? { email: idClean, username: idClean, password }
-          : field === 'username'
-            ? { username: idClean, password }
-            : { email: idClean, password };
+        this.protocol === 'ttmc-rpc'
+          ? {
+              action: this.loginAction,
+              username: idClean,
+              password,
+            }
+          : (() => {
+              const field = this.config.ttmcLoginField ?? 'email';
+              return field === 'both'
+                ? { email: idClean, username: idClean, password }
+                : field === 'username'
+                  ? { username: idClean, password }
+                  : { email: idClean, password };
+            })();
 
       let res: Response;
       try {
-        res = await this.fetchFn(this.config.ttmcLoginUrl, {
+        res = await this.fetchFn(this.loginUrl, {
           method: 'POST',
           headers: this.buildTtmcHeaders(),
           body: JSON.stringify(bodyPayload),
@@ -460,21 +606,36 @@ export class AuthService {
       }
 
       const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!res.ok) {
+      if (!res.ok || payload?.ok === false) {
         const apiMsg =
           typeof payload?.message === 'string'
             ? payload.message
             : typeof payload?.error === 'string'
               ? payload.error
               : 'อีเมล/ชื่อผู้ใช้ หรือรหัสผ่าน TTMC ไม่ถูกต้อง';
+        if (res.status === 403) {
+          throw new AuthError(403, 'account_suspended', apiMsg);
+        }
         throw new AuthError(401, 'invalid_credentials', apiMsg);
+      }
+
+      if (isUserSuspendedInPayload(payload)) {
+        throw new AuthError(
+          403,
+          'account_suspended',
+          'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+        );
       }
 
       let user = extractUserFromTtmcPayload(payload);
       const token = extractTokenFromTtmcPayload(payload);
 
       // If login returned a token without embedded user/roles, fetch profile from TTMC_VERIFY_URL
-      if ((!user || (this.allowedRoles.length > 0 && user.roles.length === 0)) && token && this.config.ttmcVerifyUrl) {
+      if (
+        (!user || (this.allowedRoles.length > 0 && user.roles.length === 0)) &&
+        token &&
+        this.verifyUrl
+      ) {
         user = await this.verifyTtmcToken(token);
       }
 

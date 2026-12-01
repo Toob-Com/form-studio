@@ -117,12 +117,22 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(payload);
 }
 
-async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+async function readRawBody(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new HttpError(413, 'Request body too large');
+    }
+    chunks.push(buf);
   }
-  const raw = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  const raw = await readRawBody(req, 20 * 1024 * 1024);
   return (raw ? JSON.parse(raw) : {}) as T;
 }
 
@@ -341,9 +351,37 @@ export function createDevApiMiddleware(
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/sso') {
-        const body = await readJsonBody<{ token?: string }>(req);
+        const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+        const isFormSubmit = contentType.includes('application/x-www-form-urlencoded');
         const authHeader =
           typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+
+        if (isFormSubmit) {
+          const raw = await readRawBody(req, 64 * 1024);
+          const params = new URLSearchParams(raw);
+          const rawToken = params.get('token') ?? params.get('sso_token') ?? authHeader;
+          try {
+            const user = await authService.verifyTtmcToken(rawToken);
+            res.statusCode = 302;
+            res.setHeader('Set-Cookie', authService.buildSetSessionCookieHeader(req, user));
+            res.setHeader('Location', '/');
+            res.end();
+          } catch (err) {
+            const authErr =
+              err instanceof AuthError
+                ? err
+                : new AuthError(401, 'sso_failed', (err as Error).message);
+            res.statusCode = 302;
+            res.setHeader(
+              'Location',
+              `/?auth_error=${encodeURIComponent(authErr.code)}&auth_msg=${encodeURIComponent(authErr.message)}`
+            );
+            res.end();
+          }
+          return;
+        }
+
+        const body = await readJsonBody<{ token?: string }>(req);
         const rawToken = body.token || authHeader;
         const user = await authService.verifyTtmcToken(rawToken);
         res.setHeader('Set-Cookie', authService.buildSetSessionCookieHeader(req, user));

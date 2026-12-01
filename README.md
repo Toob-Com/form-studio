@@ -49,16 +49,13 @@ npm run build          # สร้างตัวติดตั้ง Windows (
      - `ELECTRON_SKIP_BINARY_DOWNLOAD` = `1`
      - `NODE_ENV` = `production`
      - `SESSION_SECRET` = สตริงสุ่มยาว >= 32 ตัวอักษร (สำหรับเซ็น Session Cookie)
-     - `TTMC_AUTH_BASE_URL` = URL ของระบบ `ttmc` เช่น `https://ttmc.your-domain.com` *(หรือระบุ `TTMC_LOGIN_URL` และ `TTMC_VERIFY_URL` แยกได้)*
-     - `TTMC_LOGIN_FIELD` = `email` *(หรือ `username` / `both` ตามที่ `ttmc` รับ)*
-     - `TTMC_ALLOWED_ROLES` = `admin,staff,creator` *(จำกัดสิทธิ์เฉพาะ Role ที่ต้องการ)*
+     - `TTMC_AUTH_BASE_URL` = `https://www.form-ttm.com` *(ระบบตรวจจับโปรโตคอล `ttmc-rpc` สำหรับ `POST /api` อัตโนมัติ หรือตั้ง `TTMC_AUTH_PROTOCOL=ttmc-rpc` ชัดเจน)*
+     - `TTMC_ALLOWED_ROLES` = `admin,staff,cashier,doctor` *(กันบัญชีลูกค้า `customer` ไม่ให้เข้า FORM Studio)*
      - *(ตัวเลือกเพิ่มเติม)* `MAX_UPLOAD_MB=500`, `TEMP_FILE_TTL_HOURS=12`, `SUBTITLE_FONT_NAME=Noto Sans Thai`
-2. **วิธีทำปุ่มกดจากหน้าเว็บ `ttmc` เข้า FORM Studio อัตโนมัติ (SSO)**:
-   - จากฝั่ง `ttmc` ให้เปิดลิงก์พร้อมแนบ Bearer Token ของผู้ใช้ปัจจุบันไปที่:
-     ```
-     https://studio.your-domain.com/api/auth/sso?token=<USER_TTMC_TOKEN>
-     ```
-   - เซิร์ฟเวอร์ FORM Studio จะตรวจสอบ Token กับ `TTMC_VERIFY_URL` และตรวจ Role จาก `TTMC_ALLOWED_ROLES` หากผ่านจะออก `HttpOnly` Session Cookie แล้ว Redirect เข้าหน้าตัดต่อทันที (และลบ Token ออกจาก URL โดยอัตโนมัติ)
+2. **วิธีทำปุ่มกดจากหน้า `www.form-ttm.com/admin.html` เข้า FORM Studio อัตโนมัติ (SSO)**:
+   - แนะนำแบบปลอดภัย (ไม่แสดง Token ใน URL) โดยใช้ HTML Form POST ไปที่ `https://studio.form-ttm.com/api/auth/sso` พร้อมฟิลด์ `token` ที่อ่านจาก `adminState.token || sessionStorage.getItem('tmb_admin_token') || localStorage.getItem('tmb_admin_token')`
+   - หรือแบบลิงก์ GET: `https://studio.form-ttm.com/api/auth/sso?token=<USER_TTMC_TOKEN>`
+   - เซิร์ฟเวอร์ FORM Studio จะส่ง `POST https://www.form-ttm.com/api` (`action: "admin/getMyProfile"`, `Authorization: Bearer <token>`) เพื่อตรวจสอบสิทธิ์และ Role จาก `TTMC_ALLOWED_ROLES` หากผ่านจะออก `HttpOnly` Session Cookie แล้ว Redirect เข้าหน้าตัดต่อทันที
 3. **Additional deployment actions ในหน้า Git ของ Plesk**:
    ```bash
    export ELECTRON_SKIP_BINARY_DOWNLOAD=1

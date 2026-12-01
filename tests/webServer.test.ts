@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import type http from 'node:http';
-import { AuthService } from '../electron/authService';
+import { AuthService, resolveTtmcProtocol } from '../electron/authService';
 import { createWebAppServer } from '../electron/webServer';
 
 describe('production webServer + TTMC Auth & SSO (Plesk Node.js)', () => {
@@ -208,5 +208,206 @@ describe('production webServer + TTMC Auth & SSO (Plesk Node.js)', () => {
     });
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+  });
+});
+
+describe('TTMC POST /api RPC protocol (www.form-ttm.com) + Form POST SSO', () => {
+  let server: http.Server;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const mockTtmcFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url !== 'https://www.form-ttm.com/api') {
+        return new Response('Not found', { status: 404 });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        action?: string;
+        username?: string;
+        password?: string;
+        token?: string;
+      };
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const auth = headers.Authorization ?? headers.authorization ?? '';
+
+      if (body.action === 'admin/authenticate') {
+        if (body.username === 'admin' && body.password === 'ttmc-pass') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              authenticated: true,
+              token: 'ttmc-live-session-admin',
+              user: {
+                id: 1,
+                username: 'admin',
+                fullName: 'ผู้ดูแลระบบ FORM TTM',
+                role: 'admin',
+                email: 'admin@form-ttm.com',
+                permissions: '*',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (body.username === 'customer1' && body.password === 'cust-pass') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              authenticated: true,
+              token: 'ttmc-live-session-customer',
+              user: {
+                id: 88,
+                username: 'customer1',
+                fullName: 'ลูกค้าทั่วไป',
+                role: 'customer',
+                permissions: '{"bookings":["read"]}',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (body.username === 'suspended_staff' && body.password === 'pass') {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              message: 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ',
+            }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ ok: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (body.action === 'admin/getMyProfile') {
+        if (auth === 'Bearer ttmc-admin-session-token' && body.token === 'ttmc-admin-session-token') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              user: {
+                id: 5,
+                username: 'staff01',
+                fullName: 'พนักงานคลินิก 01',
+                role: 'staff',
+                email: 'staff01@form-ttm.com',
+                permissions: '{"bookings":["read","write"],"customers":["read"]}',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ ok: false, message: 'สิทธิ์ไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่อีกครั้ง' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(JSON.stringify({ ok: false, message: 'Unknown action' }), { status: 400 });
+    };
+
+    const authService = new AuthService({
+      authRequired: true,
+      sessionSecret: 'test-ttmc-rpc-secret-signing-key-32bytes!',
+      // No ttmcProtocol/ttmcLoginUrl/ttmcVerifyUrl specified: auto-detects ttmc-rpc for form-ttm.com!
+      ttmcBaseUrl: 'https://www.form-ttm.com',
+      allowedRoles: ['admin', 'staff', 'cashier', 'doctor'],
+      fetchImpl: mockTtmcFetch,
+    });
+
+    const projectRoot = path.resolve(__dirname, '..');
+    server = createWebAppServer(projectRoot, { authService });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('auto-detects ttmc-rpc protocol for form-ttm.com and /api endpoints, preserving rest elsewhere', () => {
+    expect(resolveTtmcProtocol(undefined, 'https://www.form-ttm.com')).toBe('ttmc-rpc');
+    expect(resolveTtmcProtocol(undefined, 'https://other.site', 'https://other.site/api')).toBe(
+      'ttmc-rpc'
+    );
+    expect(resolveTtmcProtocol('rest', 'https://www.form-ttm.com')).toBe('rest');
+    expect(resolveTtmcProtocol(undefined, 'https://other.site')).toBe('rest');
+  });
+
+  it('authenticates via POST /api admin/authenticate, excludes permissions from roles, and blocks customer/suspended accounts', async () => {
+    const statusRes = await fetch(`${baseUrl}/api/auth/me`);
+    const status = (await statusRes.json()) as { portalUrl?: string; ttmcConfigured?: boolean };
+    expect(status.ttmcConfigured).toBe(true);
+    expect(status.portalUrl).toBe('https://www.form-ttm.com/admin.html');
+
+    // Customer account must be rejected with 403 role_denied
+    const custRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'customer1', password: 'cust-pass' }),
+    });
+    expect(custRes.status).toBe(403);
+
+    // Suspended account must be rejected with 403 account_suspended
+    const suspRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'suspended_staff', password: 'pass' }),
+    });
+    expect(suspRes.status).toBe(403);
+
+    // Admin login succeeds and roles contains ONLY ['admin'] (not '*')
+    const adminRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'admin', password: 'ttmc-pass' }),
+    });
+    expect(adminRes.status).toBe(200);
+    const adminBody = (await adminRes.json()) as {
+      authenticated: boolean;
+      user: { name: string; roles: string[] };
+    };
+    expect(adminBody.authenticated).toBe(true);
+    expect(adminBody.user.name).toBe('ผู้ดูแลระบบ FORM TTM');
+    expect(adminBody.user.roles).toEqual(['admin']);
+  });
+
+  it('supports secure HTML form POST /api/auth/sso verifying via admin/getMyProfile without exposing token in URL', async () => {
+    const formRes = await fetch(`${baseUrl}/api/auth/sso`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: 'ttmc-admin-session-token' }).toString(),
+      redirect: 'manual',
+    });
+    expect(formRes.status).toBe(302);
+    expect(formRes.headers.get('location')).toBe('/');
+    const cookiePair = (formRes.headers.get('set-cookie') ?? '').split(';')[0];
+    expect(cookiePair).toContain('form_studio_session=');
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Cookie: cookiePair },
+    });
+    const me = (await meRes.json()) as {
+      authenticated: boolean;
+      user?: { name: string; roles: string[] };
+    };
+    expect(me.authenticated).toBe(true);
+    expect(me.user?.name).toBe('พนักงานคลินิก 01');
+    // JSON permissions string from TTMC must NOT pollute roles
+    expect(me.user?.roles).toEqual(['staff']);
+
+    // Invalid token on form POST redirects back to /?auth_error=sso_invalid
+    const badFormRes = await fetch(`${baseUrl}/api/auth/sso`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: 'expired-token' }).toString(),
+      redirect: 'manual',
+    });
+    expect(badFormRes.status).toBe(302);
+    expect(badFormRes.headers.get('location')).toContain('auth_error=sso_invalid');
   });
 });
