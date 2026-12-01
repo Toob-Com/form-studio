@@ -23,65 +23,67 @@ import { getSubtitleMetrics } from '../shared/subtitleUtils';
 import { SettingsStore } from './settingsStore';
 
 const AiPlanSchema = z.object({
-  title: z.string().default('วิดีโอตัดต่อใหม่'),
-  hookLine: z.string().default(''),
-  summary: z.string().default(''),
-  recommendedAspect: z.enum(['9:16', '16:9', '1:1', '4:5']).default('9:16'),
-  recommendedFitMode: z.enum(['pad-blur', 'crop', 'contain']).default('pad-blur'),
+  title: z.string().catch('วิดีโอตัดต่อใหม่'),
+  hookLine: z.string().catch(''),
+  summary: z.string().catch(''),
+  recommendedAspect: z.enum(['9:16', '16:9', '1:1', '4:5']).catch('9:16'),
+  recommendedFitMode: z.enum(['pad-blur', 'crop', 'contain']).catch('pad-blur'),
   recommendedTransition: z
     .enum(['cut', 'fade', 'fadeblack', 'wipeleft', 'smoothleft', 'slideleft', 'zoomin'])
-    .default('fade'),
-  musicMood: z.string().default(''),
+    .catch('fade'),
+  musicMood: z.string().catch(''),
   clipPlan: z
     .array(
       z.object({
-        clipIndex: z.number().int().min(1),
-        clipName: z.string(),
-        keep: z.boolean().default(true),
-        trimStartSec: z.number().min(0).default(0),
-        durationSec: z.number().min(0.5).default(4),
-        reason: z.string().default(''),
+        clipIndex: z.coerce.number().int().min(1),
+        clipName: z.string().catch(''),
+        keep: z.boolean().catch(true),
+        trimStartSec: z.coerce.number().catch(0),
+        durationSec: z.coerce.number().catch(0),
+        reason: z.string().catch(''),
       })
     )
-    .default([]),
+    .catch([]),
   subtitles: z
     .array(
       z.object({
-        startSec: z.number().min(0),
-        endSec: z.number().min(0.2),
-        text: z.string(),
+        startSec: z.coerce.number().catch(0),
+        endSec: z.coerce.number().catch(0),
+        text: z.string().catch(''),
       })
     )
-    .default([]),
-  rawNotes: z.string().default(''),
+    .catch([]),
+  rawNotes: z.string().catch(''),
 });
 
 const SubtitlesResponseSchema = z.object({
-  subtitles: z.array(
-    z.object({
-      startSec: z.number().min(0),
-      endSec: z.number().min(0.2),
-      text: z.string(),
-    })
-  ),
+  subtitles: z
+    .array(
+      z.object({
+        startSec: z.coerce.number().catch(0),
+        endSec: z.coerce.number().catch(0),
+        text: z.string().catch(''),
+      })
+    )
+    .catch([]),
 });
 
 const MusicAnalysisSchema = z.object({
-  bpmEstimate: z.number().min(40).max(240).default(100),
-  mood: z.string().default(''),
-  summary: z.string().default(''),
+  bpmEstimate: z.coerce.number().catch(100),
+  mood: z.string().catch(''),
+  summary: z.string().catch(''),
   recommendedSegments: z
     .array(
       z.object({
-        label: z.string(),
-        startSec: z.number().min(0),
-        endSec: z.number().min(0.5),
-        energy: z.enum(['low', 'medium', 'high']).default('medium'),
-        reason: z.string().default(''),
+        label: z.string().catch('ช่วงแนะนำ'),
+        startSec: z.coerce.number().catch(0),
+        endSec: z.coerce.number().catch(1),
+        energy: z.enum(['low', 'medium', 'high']).catch('medium'),
+        reason: z.string().catch(''),
       })
     )
-    .default([]),
-  beatMarkersSec: z.array(z.number().min(0)).default([]),
+    .catch([]),
+  beatMarkersSec: z.array(z.coerce.number()).catch([]),
 });
 
 const MUSIC_ANALYSIS_JSON_SCHEMA = {
@@ -215,18 +217,28 @@ export function normalizePlanToClips(
     .filter((item) => item.clipIndex >= 1 && item.clipIndex <= sourceClips.length)
     .map((item) => {
       const src = sourceClips[item.clipIndex - 1];
+      if (!item.keep) {
+        return {
+          ...item,
+          clipName: src.name,
+          trimStartSec: 0,
+          durationSec: 0,
+        };
+      }
+      const rawDur = Number.isFinite(item.durationSec) && item.durationSec > 0 ? item.durationSec : 3;
+      const rawTrim = Number.isFinite(item.trimStartSec) && item.trimStartSec > 0 ? item.trimStartSec : 0;
       if (src.kind === 'image') {
         return {
           ...item,
           clipName: src.name,
           trimStartSec: 0,
-          durationSec: Math.max(1, Math.min(15, Number(item.durationSec.toFixed(1)))),
+          durationSec: Math.max(1, Math.min(15, Number(rawDur.toFixed(1)))),
         };
       }
       const maxStart = Math.max(0, src.sourceDurationSec - 0.5);
-      const trimStart = Math.max(0, Math.min(maxStart, Number(item.trimStartSec.toFixed(2))));
+      const trimStart = Math.max(0, Math.min(maxStart, Number(rawTrim.toFixed(2))));
       const remaining = Math.max(0.5, src.sourceDurationSec - trimStart);
-      const duration = Math.max(0.5, Math.min(remaining, Number(item.durationSec.toFixed(2))));
+      const duration = Math.max(0.5, Math.min(remaining, Number(rawDur.toFixed(2))));
       return {
         ...item,
         clipName: src.name,
@@ -248,6 +260,12 @@ export function normalizePlanToClips(
     clipPlan: normalizedClipPlan,
     subtitles: normalizedSubs,
   };
+}
+
+export function parseRawAiEditPlan(rawJson: string, sourceClips: TimelineClip[]): AiEditPlan {
+  const sanitized = sanitizeJsonText(rawJson);
+  const parsed = AiPlanSchema.parse(JSON.parse(sanitized));
+  return normalizePlanToClips(parsed, sourceClips);
 }
 
 export class AiService {
@@ -387,8 +405,7 @@ export class AiService {
       throw new Error('Gemini ไม่ได้ส่งข้อความตอบกลับ');
     }
 
-    const parsed = AiPlanSchema.parse(JSON.parse(rawText));
-    return normalizePlanToClips(parsed, request.clips);
+    return parseRawAiEditPlan(rawText, request.clips);
   }
 
   async transcribeSubtitles(request: AiTranscribeRequest): Promise<SubtitleCue[]> {
@@ -574,7 +591,7 @@ export class AiService {
     const maxSec = preview.durationSec;
 
     return {
-      bpmEstimate: Math.round(parsed.bpmEstimate),
+      bpmEstimate: Math.max(40, Math.min(240, Math.round(parsed.bpmEstimate || 100))),
       mood: parsed.mood,
       summary: parsed.summary,
       recommendedSegments: parsed.recommendedSegments.slice(0, 5).map((seg) => {

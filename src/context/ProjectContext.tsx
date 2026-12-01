@@ -364,14 +364,28 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         await refreshAiSettings();
       }
     } catch {
-      setAuthStatus({
-        authRequired: false,
-        authenticated: true,
-        user: null,
-        ttmcConfigured: false,
-        allowedRoles: [],
-      });
-      await refreshAiSettings();
+      if (isElectron || import.meta.env.DEV) {
+        setAuthStatus({
+          authRequired: false,
+          authenticated: true,
+          user: null,
+          ttmcConfigured: false,
+          allowedRoles: [],
+        });
+        await refreshAiSettings();
+      } else {
+        // Fail closed on production web server if /api/auth/me is unreachable
+        setAuthStatus({
+          authRequired: true,
+          authenticated: false,
+          user: null,
+          ttmcConfigured: false,
+          allowedRoles: [],
+        });
+        setAuthErrorMessage(
+          'ไม่สามารถเชื่อมต่อระบบตรวจสอบสิทธิ์บนเซิร์ฟเวอร์ได้ กรุณาลองรีเฟรชหน้าหรือ Restart Node.js บน Plesk'
+        );
+      }
     } finally {
       setAuthLoading(false);
     }
