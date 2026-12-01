@@ -8,7 +8,11 @@ import {
   reorderArrayItem,
   splitClipsAtPlayhead,
 } from '../shared/timelineUtils';
-import { createDefaultOutro, generateOutroAssContent } from '../shared/outroUtils';
+import {
+  createDefaultOutro,
+  generateOutroAssContent,
+  OUTRO_PRESETS,
+} from '../shared/outroUtils';
 
 function makeVideoClip(id: string, trimStartSec: number, durationSec: number, speed = 1): TimelineClip {
   return {
@@ -121,7 +125,7 @@ describe('timelineUtils split and reorder helpers', () => {
     expect(clinicAss.startsWith('\uFEFF')).toBe(true);
     expect(clinicAss).toContain('PlayResX: 1080');
     expect(clinicAss).toContain('PlayResY: 1920');
-    expect(clinicAss).toContain('FORM TTM Clinic');
+    expect(clinicAss).toContain(OUTRO_PRESETS['brand-clinic'].defaults.headline);
     expect(clinicAss).toContain('\\fad(');
     expect(clinicAss).toContain('\\move(');
 
