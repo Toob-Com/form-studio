@@ -12,6 +12,7 @@ import type {
   AiMusicAnalysis,
   AiSettings,
   AspectPreset,
+  AuthSessionStatus,
   BgmOptions,
   EncodePreset,
   FitMode,
@@ -158,6 +159,11 @@ export type InspectorTabId = 'ai' | 'clip' | 'overlays' | 'subtitles' | 'music' 
 interface ProjectContextValue {
   isElectron: boolean;
   hasBackend: boolean;
+  authStatus: AuthSessionStatus | null;
+  authLoading: boolean;
+  authErrorMessage: string;
+  loginWithTtmc: (identifier: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
   activeInspectorTab: InspectorTabId;
   setActiveInspectorTab: (tab: InspectorTabId) => void;
   isPlaying: boolean;
@@ -272,6 +278,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [latestAiPlan, setLatestAiPlan] = useState<AiEditPlan | null>(null);
   const [musicAnalysis, setMusicAnalysis] = useState<AiMusicAnalysis | null>(null);
   const [globalNotice, setGlobalNotice] = useState<string>('');
+  const [authStatus, setAuthStatus] = useState<AuthSessionStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(!isElectron);
+  const [authErrorMessage, setAuthErrorMessage] = useState<string>('');
   const [recoveryDraft, setRecoveryDraft] = useState<SavedProjectData | null>(() => {
     try {
       const raw = window.localStorage.getItem(AUTOSAVE_KEY);
@@ -310,13 +319,100 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       const settings = await backend.getAiSettings();
       if (settings) setAiSettings(settings);
     } catch {
-      // ignore initial check failure in static browser preview
+      // ignore initial check failure before login or in static preview
     }
   }, []);
 
+  const refreshAuthSession = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      // Check URL for SSO token (?sso_token=... or #sso_token=...) or redirect auth error
+      if (!isElectron && typeof window !== 'undefined') {
+        const searchParams = new URLSearchParams(window.location.search);
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        const ssoToken =
+          searchParams.get('sso_token') ??
+          hashParams.get('sso_token') ??
+          searchParams.get('token');
+        const authErrMsg = searchParams.get('auth_msg');
+        const authErrCode = searchParams.get('auth_error');
+
+        if (ssoToken || authErrCode || authErrMsg) {
+          // Strip sensitive token / error params from URL immediately
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+
+        if (authErrMsg) {
+          setAuthErrorMessage(authErrMsg);
+        } else if (authErrCode) {
+          setAuthErrorMessage('ไม่สามารถยืนยันสิทธิ์ SSO จาก TTMC ได้ กรุณาเข้าสู่ระบบใหม่');
+        }
+
+        if (ssoToken) {
+          try {
+            await backend.exchangeSsoToken(ssoToken);
+            setAuthErrorMessage('');
+          } catch (err) {
+            setAuthErrorMessage((err as Error).message);
+          }
+        }
+      }
+
+      const status = await backend.getAuthSession();
+      setAuthStatus(status);
+      if (status.authenticated) {
+        await refreshAiSettings();
+      }
+    } catch {
+      setAuthStatus({
+        authRequired: false,
+        authenticated: true,
+        user: null,
+        ttmcConfigured: false,
+        allowedRoles: [],
+      });
+      await refreshAiSettings();
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [isElectron, refreshAiSettings]);
+
   useEffect(() => {
-    void refreshAiSettings();
-  }, [refreshAiSettings]);
+    void refreshAuthSession();
+  }, [refreshAuthSession]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setAuthStatus((prev) =>
+        prev ? { ...prev, authRequired: true, authenticated: false, user: null } : prev
+      );
+      setAuthErrorMessage('เซสชันหมดอายุแล้ว กรุณาเข้าสู่ระบบด้วยบัญชี TTMC อีกครั้ง');
+    };
+    window.addEventListener(backend.AUTH_EXPIRED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(backend.AUTH_EXPIRED_EVENT, onUnauthorized);
+  }, []);
+
+  const loginWithTtmc = useCallback(
+    async (identifier: string, password: string) => {
+      setAuthErrorMessage('');
+      await backend.loginWithTtmc(identifier, password);
+      const status = await backend.getAuthSession();
+      setAuthStatus(status);
+      await refreshAiSettings();
+    },
+    [refreshAiSettings]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await backend.logoutSession();
+    } finally {
+      setAuthStatus((prev) =>
+        prev ? { ...prev, authenticated: !prev.authRequired, user: null } : prev
+      );
+      setAuthErrorMessage('');
+    }
+  }, []);
 
   const setProjectName = useCallback(
     (projectName: string) =>
@@ -1090,6 +1186,11 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       value={{
         isElectron,
         hasBackend,
+        authStatus,
+        authLoading,
+        authErrorMessage,
+        loginWithTtmc,
+        logout,
         activeInspectorTab,
         setActiveInspectorTab,
         isPlaying,

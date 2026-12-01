@@ -233,6 +233,23 @@ export interface AiSettings {
   readOnlyOnServer?: boolean;
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email?: string;
+  roles: string[];
+  source: 'ttmc' | 'local';
+}
+
+export interface AuthSessionStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+  ttmcConfigured: boolean;
+  portalUrl?: string;
+  allowedRoles: string[];
+}
+
 export interface SavedProjectData {
   version: 1;
   name: string;

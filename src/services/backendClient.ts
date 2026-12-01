@@ -5,6 +5,8 @@ import type {
   AiMusicAnalysis,
   AiSettings,
   AiTranscribeRequest,
+  AuthSessionStatus,
+  AuthUser,
   ExportProgress,
   ExportRequest,
   ExportResult,
@@ -16,9 +18,14 @@ import type {
   TimelineClip,
 } from '../../shared/types';
 
+export const AUTH_EXPIRED_EVENT = 'form-studio:unauthorized';
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  const data = (await res.json()) as T & { error?: string };
+  const res = await fetch(url, { credentials: 'same-origin', ...init });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
@@ -42,6 +49,45 @@ export function isBackendAvailable(): boolean {
 
 export function isElectronRuntime(): boolean {
   return Boolean(window.ttmApi);
+}
+
+export async function getAuthSession(): Promise<AuthSessionStatus> {
+  if (window.ttmApi || !hasWebApi()) {
+    return {
+      authRequired: false,
+      authenticated: true,
+      user: null,
+      ttmcConfigured: false,
+      allowedRoles: [],
+    };
+  }
+  return apiJson<AuthSessionStatus>('/api/auth/me');
+}
+
+export async function loginWithTtmc(
+  identifier: string,
+  password: string
+): Promise<{ authenticated: boolean; user: AuthUser }> {
+  return apiJson<{ authenticated: boolean; user: AuthUser }>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier, password }),
+  });
+}
+
+export async function exchangeSsoToken(
+  token: string
+): Promise<{ authenticated: boolean; user: AuthUser }> {
+  return apiJson<{ authenticated: boolean; user: AuthUser }>('/api/auth/sso', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function logoutSession(): Promise<void> {
+  if (window.ttmApi || !hasWebApi()) return;
+  await apiJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
 }
 
 export async function getAiSettings(): Promise<AiSettings | null> {

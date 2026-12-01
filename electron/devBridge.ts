@@ -20,6 +20,7 @@ import type {
   TimelineClip,
 } from '../shared/types';
 import { AiService } from './aiService';
+import { AuthError, AuthService, buildAuthConfigFromEnv } from './authService';
 import { SettingsStore } from './settingsStore';
 import {
   probeAudioFile,
@@ -39,6 +40,7 @@ interface ExportJobState {
 
 export interface WebApiBridgeOptions {
   isProductionServer?: boolean;
+  authService?: AuthService;
 }
 
 function getDevUserDataDir(workDir: string, isProductionServer: boolean): string {
@@ -208,6 +210,7 @@ export function createDevApiMiddleware(
 
   const settingsStore = new SettingsStore(getDevUserDataDir(workDir, isProd));
   const aiService = new AiService(settingsStore);
+  const authService = options.authService ?? new AuthService(buildAuthConfigFromEnv(isProd));
 
   const uploadedMedia = new Map<string, string>();
   const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
@@ -309,9 +312,85 @@ export function createDevApiMiddleware(
           ok: true,
           mode: isProd ? 'production-web' : 'dev-bridge',
           hasApiKey: pub.hasApiKey,
+          authRequired: authService.isAuthRequired(),
+          ttmcConfigured: authService.isTtmcConfigured(),
           maxUploadMb,
         });
         return;
+      }
+
+      // ===== Authentication & TTMC SSO routes (public) =====
+      if (req.method === 'GET' && pathname === '/api/auth/me') {
+        sendJson(res, 200, authService.getSessionStatus(req));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody<{
+          identifier?: string;
+          email?: string;
+          username?: string;
+          password?: string;
+        }>(req);
+        const identifier = body.identifier ?? body.email ?? body.username ?? '';
+        const password = body.password ?? '';
+        const user = await authService.loginWithCredentials(identifier, password);
+        res.setHeader('Set-Cookie', authService.buildSetSessionCookieHeader(req, user));
+        sendJson(res, 200, { authenticated: true, user });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/sso') {
+        const body = await readJsonBody<{ token?: string }>(req);
+        const authHeader =
+          typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const rawToken = body.token || authHeader;
+        const user = await authService.verifyTtmcToken(rawToken);
+        res.setHeader('Set-Cookie', authService.buildSetSessionCookieHeader(req, user));
+        sendJson(res, 200, { authenticated: true, user });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/auth/sso') {
+        const token =
+          parsedUrl.searchParams.get('token') ?? parsedUrl.searchParams.get('sso_token') ?? '';
+        try {
+          const user = await authService.verifyTtmcToken(token);
+          res.statusCode = 302;
+          res.setHeader('Set-Cookie', authService.buildSetSessionCookieHeader(req, user));
+          res.setHeader('Location', '/');
+          res.end();
+        } catch (err) {
+          const authErr =
+            err instanceof AuthError
+              ? err
+              : new AuthError(401, 'sso_failed', (err as Error).message);
+          res.statusCode = 302;
+          res.setHeader(
+            'Location',
+            `/?auth_error=${encodeURIComponent(authErr.code)}&auth_msg=${encodeURIComponent(authErr.message)}`
+          );
+          res.end();
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/logout') {
+        res.setHeader('Set-Cookie', authService.buildClearSessionCookieHeader(req));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // ===== Auth Guard for all protected API routes =====
+      if (authService.isAuthRequired()) {
+        const sessionUser = authService.getUserFromRequest(req);
+        if (!sessionUser) {
+          sendJson(res, 401, {
+            error: 'กรุณาเข้าสู่ระบบด้วยบัญชี TTMC ก่อนใช้งาน',
+            code: 'unauthorized',
+          });
+          return;
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/ai/settings') {
@@ -675,6 +754,10 @@ export function createDevApiMiddleware(
 
       sendJson(res, 404, { error: 'Unknown API endpoint' });
     } catch (err) {
+      if (err instanceof AuthError) {
+        sendJson(res, err.statusCode, { error: err.message, code: err.code });
+        return;
+      }
       const status = err instanceof HttpError ? err.statusCode : 500;
       sendJson(res, status, { error: (err as Error).message });
     }

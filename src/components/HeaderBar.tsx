@@ -15,6 +15,8 @@ export const HeaderBar: React.FC = () => {
   const {
     isElectron,
     hasBackend,
+    authStatus,
+    logout,
     projectName,
     setProjectName,
     clips,
@@ -244,6 +246,25 @@ export const HeaderBar: React.FC = () => {
           >
             ส่งออก MP4
           </button>
+
+          {authStatus?.authRequired && authStatus.user && (
+            <>
+              <span
+                className="nle-user-chip"
+                title={`บัญชี TTMC: ${authStatus.user.email || authStatus.user.name}${authStatus.user.roles.length ? ` (${authStatus.user.roles.join(', ')})` : ''}`}
+              >
+                👤 {authStatus.user.name}
+              </span>
+              <button
+                type="button"
+                className="nle-tool-btn is-danger"
+                title="ออกจากระบบ FORM Studio"
+                onClick={() => void logout()}
+              >
+                ออก
+              </button>
+            </>
+          )}
         </div>
       </header>
 

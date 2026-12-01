@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { createDevApiMiddleware } from './devBridge';
+import { createDevApiMiddleware, type WebApiBridgeOptions } from './devBridge';
 
 const STATIC_MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -54,13 +54,19 @@ export interface StartWebServerOptions {
   host?: string;
 }
 
-export function createWebAppServer(projectRoot: string): http.Server {
+export function createWebAppServer(
+  projectRoot: string,
+  options: Omit<WebApiBridgeOptions, 'isProductionServer'> = {}
+): http.Server {
   // Load .env without overriding Plesk / OS environment variables
   dotenv.config({ path: path.join(projectRoot, '.env'), override: false });
 
   const distDir = path.resolve(projectRoot, 'dist');
   const indexHtmlPath = path.join(distDir, 'index.html');
-  const apiMiddleware = createDevApiMiddleware(projectRoot, { isProductionServer: true });
+  const apiMiddleware = createDevApiMiddleware(projectRoot, {
+    ...options,
+    isProductionServer: true,
+  });
 
   const server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
     const reqUrl = req.url ?? '/';

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import { useProject } from './context/ProjectContext';
 import { HeaderBar } from './components/HeaderBar';
 import { FileUploader } from './components/FileUploader';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { InspectorDock } from './components/InspectorDock';
 import { Timeline } from './components/Timeline';
 import { StatusBar } from './components/StatusBar';
+import { LoginScreen } from './components/LoginScreen';
 
 interface StudioLayoutState {
   mediaCollapsed: boolean;
@@ -51,6 +53,7 @@ function loadInitialLayout(): StudioLayoutState {
 }
 
 export const App: React.FC = () => {
+  const { authLoading, authStatus } = useProject();
   const [layout, setLayout] = useState<StudioLayoutState>(loadInitialLayout);
   const [activeDrag, setActiveDrag] = useState<'media' | 'inspector' | 'timeline' | null>(null);
 
@@ -106,6 +109,18 @@ export const App: React.FC = () => {
   const leftCol = layout.mediaCollapsed ? '36px' : `${layout.mediaWidth}px`;
   const rightCol = layout.inspectorCollapsed ? '36px' : `${layout.inspectorWidth}px`;
   const timelineRow = layout.timelineCollapsed ? '38px' : `${layout.timelineHeight}px`;
+
+  if (authLoading) {
+    return (
+      <div className="login-shell">
+        <div className="login-loading">กำลังตรวจสอบสิทธิ์การเข้าใช้งาน FORM Studio...</div>
+      </div>
+    );
+  }
+
+  if (authStatus?.authRequired && !authStatus.authenticated) {
+    return <LoginScreen />;
+  }
 
   return (
     <div

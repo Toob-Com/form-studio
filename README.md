@@ -48,8 +48,18 @@ npm run build          # สร้างตัวติดตั้ง Windows (
      - `GEMINI_API_KEY` = คีย์ Google Gemini ของคุณ
      - `ELECTRON_SKIP_BINARY_DOWNLOAD` = `1`
      - `NODE_ENV` = `production`
+     - `SESSION_SECRET` = สตริงสุ่มยาว >= 32 ตัวอักษร (สำหรับเซ็น Session Cookie)
+     - `TTMC_AUTH_BASE_URL` = URL ของระบบ `ttmc` เช่น `https://ttmc.your-domain.com` *(หรือระบุ `TTMC_LOGIN_URL` และ `TTMC_VERIFY_URL` แยกได้)*
+     - `TTMC_LOGIN_FIELD` = `email` *(หรือ `username` / `both` ตามที่ `ttmc` รับ)*
+     - `TTMC_ALLOWED_ROLES` = `admin,staff,creator` *(จำกัดสิทธิ์เฉพาะ Role ที่ต้องการ)*
      - *(ตัวเลือกเพิ่มเติม)* `MAX_UPLOAD_MB=500`, `TEMP_FILE_TTL_HOURS=12`, `SUBTITLE_FONT_NAME=Noto Sans Thai`
-2. **Additional deployment actions ในหน้า Git ของ Plesk**:
+2. **วิธีทำปุ่มกดจากหน้าเว็บ `ttmc` เข้า FORM Studio อัตโนมัติ (SSO)**:
+   - จากฝั่ง `ttmc` ให้เปิดลิงก์พร้อมแนบ Bearer Token ของผู้ใช้ปัจจุบันไปที่:
+     ```
+     https://studio.your-domain.com/api/auth/sso?token=<USER_TTMC_TOKEN>
+     ```
+   - เซิร์ฟเวอร์ FORM Studio จะตรวจสอบ Token กับ `TTMC_VERIFY_URL` และตรวจ Role จาก `TTMC_ALLOWED_ROLES` หากผ่านจะออก `HttpOnly` Session Cookie แล้ว Redirect เข้าหน้าตัดต่อทันที (และลบ Token ออกจาก URL โดยอัตโนมัติ)
+3. **Additional deployment actions ในหน้า Git ของ Plesk**:
    ```bash
    export ELECTRON_SKIP_BINARY_DOWNLOAD=1
    npm ci
