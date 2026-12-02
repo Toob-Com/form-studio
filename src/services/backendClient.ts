@@ -25,6 +25,8 @@ import type {
   TimelineClip,
 } from '../../shared/types';
 
+import { buildProjectFileName } from '../../shared/labels';
+
 export const AUTH_EXPIRED_EVENT = 'form-studio:unauthorized';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -511,7 +513,7 @@ export async function saveProjectCompat(data: SavedProjectData): Promise<string 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${data.name || 'project'}.ttmproj.json`;
+  a.download = buildProjectFileName(data.name);
   a.click();
   URL.revokeObjectURL(url);
   return a.download;

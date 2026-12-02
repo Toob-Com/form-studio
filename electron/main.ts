@@ -24,6 +24,7 @@ import type {
   VoiceoverClip,
 } from '../shared/types';
 import { AiService } from './aiService';
+import { buildProjectFileName } from '../shared/labels';
 import { SettingsStore } from './settingsStore';
 import {
   buildMediaUrl,
@@ -312,7 +313,7 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
   ipcMain.handle('project:save', async (_event, data: SavedProjectData) => {
     const res = await dialog.showSaveDialog({
       title: 'บันทึกโปรเจกต์ FORM Studio',
-      defaultPath: path.join(app.getPath('documents'), `${data.name || 'project'}.ttmproj.json`),
+      defaultPath: path.join(app.getPath('documents'), buildProjectFileName(data.name)),
       filters: [{ name: 'FORM Studio Project', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) return null;

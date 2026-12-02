@@ -85,3 +85,19 @@ export const PLATFORM_PRESETS: PlatformPreset[] = [
     transition: 'fade',
   },
 ];
+
+export function formatProjectTimestamp(date: Date = new Date()): string {
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const yy = pad2(date.getFullYear() % 100);
+  const mm = pad2(date.getMonth() + 1);
+  const dd = pad2(date.getDate());
+  const hh = pad2(date.getHours());
+  const min = pad2(date.getMinutes());
+  return `${yy}${mm}${dd}${hh}${min}`;
+}
+
+export function buildProjectFileName(projectName?: string, date: Date = new Date()): string {
+  const raw = (projectName || '').trim().replace(/\.ttmproj\.json$/i, '').replace(/-\d{10}$/, '');
+  const base = raw || 'project';
+  return `${base}-${formatProjectTimestamp(date)}.ttmproj.json`;
+}
