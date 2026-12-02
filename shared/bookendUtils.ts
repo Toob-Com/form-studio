@@ -87,22 +87,27 @@ export interface BookendLayoutPlan {
 export function getBookendLayoutPlan(
   aspect: AspectPreset,
   resolution: ResolutionTier,
-  hasLogo: boolean
+  hasLogo: boolean,
+  textScale = 1.0
 ): BookendLayoutPlan {
   const { width, height } = getTargetDimensions(aspect, resolution);
   const shortSide = Math.min(width, height);
-  const scale = shortSide / 720;
+  const clampedTextScale = Math.max(
+    0.7,
+    Math.min(2.0, Number.isFinite(textScale) ? textScale : 1.0)
+  );
+  const scale = (shortSide / 720) * clampedTextScale;
 
   return {
     width,
     height,
     hasLogo,
     logoCenterYRatio: aspect === '16:9' ? 0.24 : 0.27,
-    titleFontSize: Math.round(46 * scale),
-    subFontSize: Math.round(25 * scale),
-    badgeFontSize: Math.round(23 * scale),
-    contactFontSize: Math.round(21 * scale),
-    creditFontSize: Math.round(26 * scale),
+    titleFontSize: Math.round(58 * scale),
+    subFontSize: Math.round(34 * scale),
+    badgeFontSize: Math.round(30 * scale),
+    contactFontSize: Math.round(28 * scale),
+    creditFontSize: Math.round(36 * scale),
   };
 }
 

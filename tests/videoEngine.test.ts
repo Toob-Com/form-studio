@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExportRequest, ImageOverlay, TimelineClip } from '../shared/types';
-import { createDefaultIntro } from '../shared/introUtils';
-import { createDefaultOutro } from '../shared/outroUtils';
+import { createDefaultIntro, getIntroLayoutPlan } from '../shared/introUtils';
+import { createDefaultOutro, getOutroLayoutPlan } from '../shared/outroUtils';
 import {
   buildAtempoChain,
   buildAudioFadeFilter,
@@ -121,6 +121,8 @@ describe('videoEngine unit helpers', () => {
     const built = buildFfmpegArgs(req, 'C:\\temp\\subs.ass');
     expect(built.width).toBe(1080);
     expect(built.height).toBe(1920);
+    expect(built.args).toContain('-nostdin');
+    expect(built.args).toContain('-max_muxing_queue_size');
     expect(built.args).toContain('-loop');
     expect(built.args).toContain('-filter_complex');
     const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
@@ -970,4 +972,71 @@ describe('videoEngine real FFmpeg integration', () => {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }, 45000);
+
+  it('applies atempo filter chain to voiceovers when custom speed is set', () => {
+    const clip: TimelineClip = {
+      id: 'c1',
+      assetId: 'a1',
+      path: 'D:\\media\\clip1.mp4',
+      name: 'clip1.mp4',
+      kind: 'video',
+      sourceDurationSec: 12,
+      trimStartSec: 0,
+      durationSec: 12,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: false,
+      mediaUrl: 'ttm-media://asset/1',
+    };
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [clip],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        voiceovers: [
+          {
+            id: 'vo-slow',
+            path: 'D:\\media\\vo.wav',
+            name: 'vo.wav',
+            mediaUrl: 'ttm-media://asset/vo',
+            sourceDurationSec: 10,
+            trimStartSec: 2.5,
+            durationSec: 4.0,
+            clipStartSec: 1.5,
+            volume: 1.0,
+            speed: 0.85,
+            enabled: true,
+          },
+        ],
+        bgm: null,
+        outputPath: 'D:\\media\\out_vo_speed.mp4',
+      },
+      null
+    );
+
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain('atrim=start=2.500:duration=4.000,asetpts=PTS-STARTPTS,atempo=0.8500');
+  });
+
+  it('scales Intro and Outro font sizes with textScale', () => {
+    const baseIntro = getIntroLayoutPlan('9:16', '1080p', false, 1.0);
+    const largeIntro = getIntroLayoutPlan('9:16', '1080p', false, 1.5);
+    expect(largeIntro.titleFontSize).toBeGreaterThan(baseIntro.titleFontSize);
+    expect(largeIntro.subFontSize).toBeGreaterThan(baseIntro.subFontSize);
+
+    const baseOutro = getOutroLayoutPlan('9:16', '1080p', false, 1.0);
+    const largeOutro = getOutroLayoutPlan('9:16', '1080p', false, 1.5);
+    expect(largeOutro.creditFontSize).toBeGreaterThan(baseOutro.creditFontSize);
+    expect(largeOutro.contactFontSize).toBeGreaterThan(baseOutro.contactFontSize);
+  });
 });

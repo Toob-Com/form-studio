@@ -783,8 +783,12 @@ export class AiService {
 
   async suggestVoiceoverScript(request: AiSuggestVoiceoverRequest): Promise<string> {
     const client = await this.getClient();
-    const targetDur = Math.max(4, Math.round(request.videoDurationSec || 15));
-    const approxWords = Math.max(12, Math.round(targetDur * 3.5));
+    const targetDur = Math.max(4, Number(request.videoDurationSec || 15));
+    const { targetChars, minChars, maxChars, charsPerSec } = computeVoiceoverCharTarget(
+      targetDur,
+      request.language,
+      request.pacingStyle
+    );
     const langLabel = request.language === 'en' ? 'English' : 'ภาษาไทยที่เป็นธรรมชาติ อ่านออกเสียงลื่นหู';
 
     const clipSummary =
@@ -805,16 +809,25 @@ export class AiService {
 
     const formatGuide =
       request.speakerMode === 'dialogue'
-        ? 'เขียนเป็นบทสนทนา 2 คน โดยขึ้นต้นแต่ละบรรทัดด้วย "A: " และ "B: " สลับกันอย่างเป็นธรรมชาติ 4–6 บรรทัด ไม่มีคำอธิบายนอกบท'
+        ? 'เขียนเป็นบทสนทนา 2 คน โดยขึ้นต้นแต่ละบรรทัดด้วย "A: " และ "B: " สลับกันอย่างเป็นธรรมชาติ ไม่มีคำอธิบายนอกบท'
         : 'เขียนเป็นบทพากย์สำหรับผู้พูด 1 คน ต่อเนื่องอ่านออกเสียงได้ทันที ไม่มีวงเล็บกำกับเสียง ไม่มีสัญลักษณ์มาร์กดาวน์ และไม่ต้องใส่ชื่อผู้พูด';
 
+    const existingScript = request.existingScript?.trim();
+    const taskLine = existingScript
+      ? `ปรับความยาวของบทพากย์เดิมด้านล่าง (ขยายรายละเอียดหรือกระชับคำตามเหมาะสม) โดยคงใจความหลักและน้ำเสียงเดิมไว้ เพื่อให้ความยาวรวมอยู่ในช่วง ${minChars}–${maxChars} ตัวอักษร (เป้าหมาย ~${targetChars} ตัวอักษร) พอดีกับคลิปยาว ${targetDur.toFixed(1)} วินาที`
+      : `เขียนบทพากย์ใหม่ให้ความยาวรวมอยู่ในช่วง ${minChars}–${maxChars} ตัวอักษร (เป้าหมาย ~${targetChars} ตัวอักษร, อัตราการพูดประมาณ ${charsPerSec.toFixed(1)} ตัวอักษร/วินาที) เพื่อให้พากย์ได้พอดีตลอดคลิปยาว ${targetDur.toFixed(1)} วินาที ห้ามเขียนสั้นเกินไปจนเหลือช่องว่างท้ายคลิปยาว`;
+
     const prompt = [
-      `ความยาวคลิปเป้าหมาย: ประมาณ ${targetDur} วินาที (ความยาวบทพูดประมาณ ${approxWords} คำ)`,
+      `ความยาวคลิปเป้าหมาย: ${targetDur.toFixed(1)} วินาที`,
+      `เป้าหมายความยาวบทพากย์: ${minChars}–${maxChars} ตัวอักษร (เป้าหมาย ~${targetChars} ตัวอักษร)`,
       `ภาษา: ${langLabel}`,
+      request.pacingStyle?.trim() ? `สไตล์น้ำเสียง/จังหวะ: ${request.pacingStyle.trim()}` : '',
       request.goal?.trim() ? `เป้าหมาย/หัวข้อคลิป: ${request.goal.trim()}` : '',
+      existingScript ? `บทพากย์เดิมที่ต้องปรับความยาว (ปัจจุบัน ${existingScript.length} ตัวอักษร):\n"""\n${existingScript}\n"""` : '',
       `คลิปในไทม์ไลน์:\n${clipSummary}`,
       `ซับไตเติลที่มีอยู่:\n${existingSubs}`,
       '',
+      taskLine,
       formatGuide,
     ]
       .filter(Boolean)
@@ -1044,6 +1057,29 @@ export function buildMusicPrompt(request: AiGenerateMusicRequest): string {
     parts.push('Completely instrumental background music, no vocals, no singing, no spoken words.');
   }
   return parts.filter(Boolean).join(' ');
+}
+
+export function computeVoiceoverCharTarget(
+  videoDurationSec: number,
+  language: 'th' | 'en',
+  pacingStyle?: string
+): { targetChars: number; minChars: number; maxChars: number; charsPerSec: number } {
+  const safeDur = Math.max(2, Number.isFinite(videoDurationSec) ? videoDurationSec : 15);
+  const styleText = (pacingStyle ?? '').toLowerCase();
+  const isSlow = /(slow|calm|soothing|gentle|spa|unhurried|นุ่ม|ช้า|สปา)/i.test(styleText);
+  const isFast = /(upbeat|crisp|fast|energetic|reels|tiktok|กระชับ|เร็ว|สดใส)/i.test(styleText);
+
+  let charsPerSec = language === 'en' ? 14.0 : 11.2;
+  if (isSlow && !isFast) {
+    charsPerSec = language === 'en' ? 12.5 : 10.0;
+  } else if (isFast && !isSlow) {
+    charsPerSec = language === 'en' ? 15.5 : 12.5;
+  }
+
+  const targetChars = Math.max(24, Math.round(safeDur * charsPerSec));
+  const minChars = Math.max(20, Math.round(targetChars * 0.9));
+  const maxChars = Math.max(minChars + 10, Math.round(targetChars * 1.08));
+  return { targetChars, minChars, maxChars, charsPerSec };
 }
 
 export const VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION =

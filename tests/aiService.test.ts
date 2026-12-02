@@ -3,6 +3,7 @@ import type { AiEditPlan, TimelineClip } from '../shared/types';
 import {
   buildMusicPrompt,
   buildTtsInteractionPayload,
+  computeVoiceoverCharTarget,
   ensureWavBuffer,
   normalizePlanToClips,
   parseDialogueTurns,
@@ -242,5 +243,16 @@ describe('aiService plan normalization', () => {
     });
     expect(clampedPrompt.toLowerCase()).not.toContain('no vocals');
     expect(clampedPrompt).toContain('180 seconds');
+  });
+
+  it('calibrates voiceover target character counts by duration, language, and pacing style', () => {
+    const spaThai = computeVoiceoverCharTarget(15, 'th', 'warm, calm, soothing Thai spa clinic narration');
+    const reelsThai = computeVoiceoverCharTarget(15, 'th', 'upbeat, crisp short-form social video narration');
+    expect(spaThai.charsPerSec).toBe(10.0);
+    expect(spaThai.targetChars).toBe(150);
+    expect(reelsThai.charsPerSec).toBe(12.5);
+    expect(reelsThai.targetChars).toBeGreaterThan(spaThai.targetChars);
+    expect(spaThai.minChars).toBeLessThan(spaThai.targetChars);
+    expect(spaThai.maxChars).toBeGreaterThan(spaThai.targetChars);
   });
 });

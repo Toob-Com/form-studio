@@ -128,6 +128,7 @@ export function createDefaultIntro(template: IntroTemplateId = 'clinic-opening')
     enabled: false,
     ...preset.defaults,
     logoScale: 0.2,
+    textScale: 1.0,
   };
 }
 
@@ -136,9 +137,10 @@ export type IntroLayoutPlan = BookendLayoutPlan;
 export function getIntroLayoutPlan(
   aspect: AspectPreset,
   resolution: ResolutionTier,
-  hasLogo: boolean
+  hasLogo: boolean,
+  textScale = 1.0
 ): IntroLayoutPlan {
-  return getBookendLayoutPlan(aspect, resolution, hasLogo);
+  return getBookendLayoutPlan(aspect, resolution, hasLogo, textScale);
 }
 
 /**
@@ -155,7 +157,7 @@ export function generateIntroAssContent(
   const rawDur = effectiveDurationSec ?? intro.durationSec;
   const dur = Math.max(0.8, Math.min(8, Number(rawDur) || 2.5));
   const hasLogo = Boolean(intro.logoPath) && intro.mode === 'card';
-  const layout = getIntroLayoutPlan(aspect, resolution, hasLogo);
+  const layout = getIntroLayoutPlan(aspect, resolution, hasLogo, intro.textScale ?? 1.0);
   const { width, height } = layout;
   const cx = Math.round(width / 2);
   const theme = INTRO_BG_THEMES[intro.backgroundStyle] ?? INTRO_BG_THEMES['clinic-emerald'];

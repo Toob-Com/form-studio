@@ -280,7 +280,12 @@ export function createDevApiMiddleware(
   const uploadedMedia = new Map<string, string>();
   const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
   const exportJobs = new Map<string, ExportJobState>();
+  const jobPersistChains = new Map<string, Promise<void>>();
   const musicJobs = new Map<string, MusicJobStatusResponse>();
+  const maxConcurrentExports = Math.max(
+    1,
+    Number(process.env.MAX_CONCURRENT_EXPORTS) || (isProd ? 1 : 2)
+  );
 
   const getMusicJobFilePath = (jobId: string): string | null => {
     if (!SAFE_ID_RE.test(jobId)) return null;
@@ -326,9 +331,9 @@ export function createDevApiMiddleware(
     return isPathInsideDir(candidate, exportDir) ? candidate : null;
   };
 
-  const persistJobState = async (job: ExportJobState): Promise<void> => {
+  const persistJobState = (job: ExportJobState): Promise<void> => {
     const jobFile = getJobFilePath(job.jobId);
-    if (!jobFile) return;
+    if (!jobFile) return Promise.resolve();
     const snapshot: PersistedExportJob = {
       jobId: job.jobId,
       status: job.status,
@@ -341,15 +346,27 @@ export function createDevApiMiddleware(
       error: job.error,
     };
     const payload = JSON.stringify(snapshot);
-    const tmpFile = `${jobFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      await fsp.mkdir(exportDir, { recursive: true });
-      await fsp.writeFile(tmpFile, payload, 'utf8');
-      await fsp.rename(tmpFile, jobFile);
-    } catch {
-      await fsp.unlink(tmpFile).catch(() => {});
-      await fsp.writeFile(jobFile, payload, 'utf8').catch(() => {});
-    }
+    const prev = jobPersistChains.get(job.jobId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        const tmpFile = `${jobFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        try {
+          await fsp.mkdir(exportDir, { recursive: true });
+          await fsp.writeFile(tmpFile, payload, 'utf8');
+          await fsp.rename(tmpFile, jobFile);
+        } catch {
+          await fsp.unlink(tmpFile).catch(() => {});
+          await fsp.writeFile(jobFile, payload, 'utf8').catch(() => {});
+        }
+      })
+      .finally(() => {
+        if (jobPersistChains.get(job.jobId) === next) {
+          jobPersistChains.delete(job.jobId);
+        }
+      });
+    jobPersistChains.set(job.jobId, next);
+    return next;
   };
 
   const readPersistedJob = async (jobId: string): Promise<PersistedExportJob | null> => {
@@ -1223,6 +1240,17 @@ export function createDevApiMiddleware(
       }
 
       if (req.method === 'POST' && pathname === '/api/export/start') {
+        const activeCount = Array.from(exportJobs.values()).filter(
+          (j) => j.status === 'running'
+        ).length;
+        if (activeCount >= maxConcurrentExports) {
+          sendJson(res, 429, {
+            error:
+              'ขณะนี้มีงานเรนเดอร์วิดีโอกำลังทำงานอยู่บนเซิร์ฟเวอร์ กรุณารอให้งานเดิมเสร็จหรือกดยกเลิกก่อนส่งออกใหม่',
+          });
+          return;
+        }
+
         await fsp.mkdir(exportDir, { recursive: true });
         const body = await readJsonBody<Omit<ExportRequest, 'outputPath'> & { fileName?: string }>(
           req
@@ -1337,12 +1365,15 @@ export function createDevApiMiddleware(
           sendJson(res, 404, { error: 'Export job not found' });
           return;
         }
-        // Guard against zombie job if another Passenger worker was killed mid-render
-        if (!memJob && job.status === 'running' && Date.now() - job.updatedAt > 5 * 60 * 1000) {
+        // Guard against zombie job if another Passenger worker was killed mid-render.
+        // renderProjectVideo emits a heartbeat every 5s while FFmpeg is alive, so >60s of
+        // silence on a non-local job reliably indicates the worker process was terminated.
+        if (!memJob && job.status === 'running' && Date.now() - job.updatedAt > 60 * 1000) {
           sendJson(res, 200, {
             status: 'error',
             progress: job.progress,
-            error: 'โปรเซสเรนเดอร์บนเซิร์ฟเวอร์ถูกหยุดชั่วคราว กรุณากดส่งออกใหม่อีกครั้ง',
+            error:
+              'โปรเซสเรนเดอร์บนเซิร์ฟเวอร์ถูกหยุดกลางคัน (อาจเกิดจากหน่วยความจำหรือเวลาทำงานเกินโควตา) กรุณากดส่งออกใหม่ หรือเลือกโหมด "เร็ว" / 720p',
           });
           return;
         }

@@ -159,7 +159,9 @@ export const PreviewPlayer: React.FC = () => {
       const vo = voiceovers[i];
       if (!vo.enabled || !vo.mediaUrl) continue;
       const start = Math.max(0, vo.clipStartSec);
-      const end = Math.min(bookendTiming.clipsDurationSec, start + Math.max(0.1, vo.durationSec));
+      const voSpeed = Math.max(0.5, Math.min(2, vo.speed ?? 1));
+      const effectiveDur = Math.max(0.1, vo.durationSec / voSpeed);
+      const end = Math.min(bookendTiming.clipsDurationSec, start + effectiveDur);
       if (clipLocalPlayheadSec >= start - 0.02 && clipLocalPlayheadSec <= end - 0.02) {
         return vo;
       }
@@ -396,10 +398,17 @@ export const PreviewPlayer: React.FC = () => {
       return;
     }
 
+    const voSpeed = Math.max(0.5, Math.min(2, activeVoiceover.speed ?? 1));
+    const voTrimStart = Math.max(0, activeVoiceover.trimStartSec ?? 0);
+    const effectiveDur = Math.max(0.2, activeVoiceover.durationSec / voSpeed);
     const localSec = Math.max(0, clipLocalPlayheadSec - activeVoiceover.clipStartSec);
+    const sourceAudioSec = Math.min(
+      voTrimStart + activeVoiceover.durationSec,
+      voTrimStart + localSec * voSpeed
+    );
     const voFade = computeAudioEnvelopeGain(
       localSec,
-      Math.max(0.2, activeVoiceover.durationSec),
+      effectiveDur,
       activeVoiceover.fadeInSec ?? 0.05,
       activeVoiceover.fadeOutSec ?? 0.1
     );
@@ -408,9 +417,17 @@ export const PreviewPlayer: React.FC = () => {
       : Math.max(0, Math.min(2, (activeVoiceover.volume ?? 1) * voFade));
     previewAudioMixer.setElementGain(voEl, voVol);
 
-    if (Math.abs(voEl.currentTime - localSec) > 0.25) {
+    if (Math.abs(voEl.playbackRate - voSpeed) > 0.01) {
       try {
-        voEl.currentTime = localSec;
+        voEl.playbackRate = voSpeed;
+      } catch {
+        // Ignore playbackRate errors on unsupported environments
+      }
+    }
+
+    if (Math.abs(voEl.currentTime - sourceAudioSec) > 0.25) {
+      try {
+        voEl.currentTime = sourceAudioSec;
       } catch {
         // Ignore seek before metadata loads
       }
@@ -550,7 +567,8 @@ export const PreviewPlayer: React.FC = () => {
   const introLayout = getIntroLayoutPlan(
     aspect,
     resolution,
-    Boolean(intro.logoMediaUrl) && intro.mode === 'card'
+    Boolean(intro.logoMediaUrl) && intro.mode === 'card',
+    intro.textScale ?? 1.0
   );
   const introLocalSec = inIntroCardZone
     ? Math.max(0, playheadSec)
@@ -625,7 +643,12 @@ export const PreviewPlayer: React.FC = () => {
       : 0;
   const outroTheme =
     OUTRO_BG_THEMES[outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
-  const outroLayout = getOutroLayoutPlan(aspect, resolution, Boolean(outro.logoMediaUrl));
+  const outroLayout = getOutroLayoutPlan(
+    aspect,
+    resolution,
+    Boolean(outro.logoMediaUrl),
+    outro.textScale ?? 1.0
+  );
   const outroTextReveal = Math.max(0, Math.min(1, localOutroSec / 0.48));
   const outroTailFade = Math.max(
     0,

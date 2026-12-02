@@ -325,6 +325,41 @@ export const OutroPanel: React.FC = () => {
               />
             </div>
 
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="intro-text-scale">ขนาดตัวอักษรเปิดคลิป</label>
+                <span className="overlay-val-pill">
+                  {Math.round((intro.textScale ?? 1.0) * 100)}%
+                </span>
+              </div>
+              <input
+                id="intro-text-scale"
+                type="range"
+                min={0.7}
+                max={2.0}
+                step={0.05}
+                value={intro.textScale ?? 1.0}
+                onChange={(e) => updateIntro({ textScale: Number(e.target.value) })}
+              />
+              <div className="overlay-quick-chips" style={{ marginTop: '4px' }}>
+                {[
+                  { label: 'เล็ก 85%', val: 0.85 },
+                  { label: 'ปกติ 100%', val: 1.0 },
+                  { label: 'ใหญ่ 125%', val: 1.25 },
+                  { label: 'ใหญ่มาก 150%', val: 1.5 },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    className={`btn-sm ${Math.abs((intro.textScale ?? 1.0) - opt.val) < 0.01 ? 'btn-primary' : ''}`}
+                    onClick={() => updateIntro({ textScale: opt.val })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {intro.mode === 'card' && (
               <div className="timeline-controls">
                 <div className="field-group">
@@ -591,6 +626,41 @@ export const OutroPanel: React.FC = () => {
                 value={outro.durationSec}
                 onChange={(e) => updateOutro({ durationSec: Number(e.target.value) })}
               />
+            </div>
+
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="outro-text-scale">ขนาดตัวอักษรปิดท้าย / เครดิต</label>
+                <span className="overlay-val-pill">
+                  {Math.round((outro.textScale ?? 1.0) * 100)}%
+                </span>
+              </div>
+              <input
+                id="outro-text-scale"
+                type="range"
+                min={0.7}
+                max={2.0}
+                step={0.05}
+                value={outro.textScale ?? 1.0}
+                onChange={(e) => updateOutro({ textScale: Number(e.target.value) })}
+              />
+              <div className="overlay-quick-chips" style={{ marginTop: '4px' }}>
+                {[
+                  { label: 'เล็ก 85%', val: 0.85 },
+                  { label: 'ปกติ 100%', val: 1.0 },
+                  { label: 'ใหญ่ 125%', val: 1.25 },
+                  { label: 'ใหญ่มาก 150%', val: 1.5 },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    className={`btn-sm ${Math.abs((outro.textScale ?? 1.0) - opt.val) < 0.01 ? 'btn-primary' : ''}`}
+                    onClick={() => updateOutro({ textScale: opt.val })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="timeline-controls">

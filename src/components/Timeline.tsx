@@ -1070,12 +1070,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ) : (
                   voiceovers.map((vo) => {
                     const globalStart = toGlobalTime(vo.clipStartSec);
+                    const voSpeed = Math.max(0.5, Math.min(2, vo.speed ?? 1));
+                    const effectiveDur = Math.max(0.1, vo.durationSec / voSpeed);
                     const maxVisibleDur = Math.max(
                       0.3,
-                      Math.min(vo.durationSec, Math.max(0.3, bookendTiming.clipsDurationSec - vo.clipStartSec))
+                      Math.min(effectiveDur, Math.max(0.3, bookendTiming.clipsDurationSec - vo.clipStartSec))
                     );
                     const leftPx = globalStart * pxPerSec;
                     const widthPx = Math.max(60, maxVisibleDur * pxPerSec - 2);
+                    const speedTag = Math.abs(voSpeed - 1) > 0.01 ? ` (${voSpeed.toFixed(2)}x)` : '';
                     return (
                       <div
                         key={vo.id}
@@ -1086,7 +1089,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                           insetInlineStart: `${leftPx}px`,
                           inlineSize: `${widthPx}px`,
                         }}
-                        title={`🎙️ ${vo.name} (เริ่มที่คลิป ${vo.clipStartSec.toFixed(1)}s • ยาว ${vo.durationSec.toFixed(1)}s) — ลากซ้าย/ขวาเพื่อเลื่อนตำแหน่งเวลา`}
+                        title={`🎙️ ${vo.name} (เริ่มที่คลิป ${vo.clipStartSec.toFixed(1)}s • ยาว ${effectiveDur.toFixed(1)}s${speedTag}) — ลากซ้าย/ขวาเพื่อเลื่อนตำแหน่งเวลา`}
                         onPointerDown={(e) => startVoiceoverDrag(vo, e)}
                         onClick={() => {
                           setIsPlaying(false);
@@ -1101,7 +1104,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         }}
                       >
                         <span className="nle-bgm-label">
-                          🎙️ {vo.name} • {vo.durationSec.toFixed(1)}s
+                          🎙️ {vo.name} • {effectiveDur.toFixed(1)}s{speedTag}
                         </span>
                       </div>
                     );

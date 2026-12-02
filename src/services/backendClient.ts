@@ -401,7 +401,10 @@ export async function runExport(
     let cancelled = false;
     registerCancel(() => {
       cancelled = true;
-      void fetch(`/api/export/cancel/${jobId}`, { method: 'POST' });
+      void fetch(`/api/export/cancel/${jobId}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
     });
 
     let consecutivePollErrors = 0;

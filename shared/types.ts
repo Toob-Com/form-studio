@@ -81,8 +81,11 @@ export interface VoiceoverClip {
   name: string;
   mediaUrl: string;
   durationSec: number;
+  sourceDurationSec?: number; // full source WAV duration (defaults to durationSec)
+  trimStartSec?: number; // start offset inside source audio file (default 0)
   clipStartSec: number; // clip-relative start time (0 = first frame of clip #1, excluding Intro/Outro)
   volume: number; // 0.0 - 2.0 (default 1.0)
+  speed?: number; // 0.5 - 2.0 playback speed multiplier (default 1.0; <1 slows down, >1 speeds up)
   fadeInSec?: number; // 0 - 2s (default 0.05s)
   fadeOutSec?: number; // 0 - 2s (default 0.1s)
   enabled: boolean;
@@ -146,6 +149,7 @@ export interface IntroOptions {
   logoName?: string;
   logoMediaUrl?: string;
   logoScale?: number; // 0.12 - 0.40 fraction of video width
+  textScale?: number; // 0.7 - 2.0 text size multiplier (default 1.0)
 }
 
 export type OutroTemplateId =
@@ -177,6 +181,7 @@ export interface OutroOptions {
   logoName?: string;
   logoMediaUrl?: string;
   logoScale?: number; // 0.12 - 0.45 fraction of video width
+  textScale?: number; // 0.7 - 2.0 text size multiplier (default 1.0)
 }
 
 export type OverlayPosition =
@@ -356,6 +361,8 @@ export interface AiSuggestVoiceoverRequest {
   subtitles: SubtitleCue[];
   videoDurationSec: number;
   goal?: string;
+  existingScript?: string; // when provided, AI expands/trims this script to match videoDurationSec
+  pacingStyle?: string; // style prompt hint to calibrate chars/sec (e.g. calm spa vs upbeat reels)
   speakerMode: VoiceoverSpeakerMode;
   language: 'th' | 'en';
   model: GeminiModelId;

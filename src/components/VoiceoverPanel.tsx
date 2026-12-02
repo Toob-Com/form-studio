@@ -77,6 +77,7 @@ export const VoiceoverPanel: React.FC = () => {
     voiceovers,
     addVoiceoverClip,
     updateVoiceoverClip,
+    splitVoiceoverClip,
     removeVoiceoverClip,
     muteAllClips,
     aiSettings,
@@ -123,12 +124,23 @@ export const VoiceoverPanel: React.FC = () => {
 
   const activeText = (speechText.trim() || script).trim();
   const charCount = activeText.length;
+  const pacingCps = useMemo(() => {
+    const s = style.toLowerCase();
+    const isSlow = /(slow|calm|soothing|gentle|spa|unhurried|นุ่ม|ช้า|สปา)/i.test(s);
+    const isFast = /(upbeat|crisp|fast|energetic|reels|tiktok|กระชับ|เร็ว|สดใส)/i.test(s);
+    if (isSlow && !isFast) return language === 'en' ? 12.5 : 10.0;
+    if (isFast && !isSlow) return language === 'en' ? 15.5 : 12.5;
+    return language === 'en' ? 14.0 : 11.2;
+  }, [language, style]);
   const estDurationSec = useMemo(() => {
     if (!activeText) return 0;
-    // Thai speech averages ~11-13 chars/sec; English ~14-16 chars/sec
-    const cps = language === 'en' ? 14.5 : 11.5;
-    return Math.max(1, Math.round(activeText.length / cps));
-  }, [activeText, language]);
+    return Math.max(1, Number((activeText.length / pacingCps).toFixed(1)));
+  }, [activeText, pacingCps]);
+  const targetScriptChars = useMemo(
+    () => (clipsDurationSec > 0 ? Math.max(24, Math.round(clipsDurationSec * pacingCps)) : 0),
+    [clipsDurationSec, pacingCps]
+  );
+  const estDiffSec = clipsDurationSec > 0 && estDurationSec > 0 ? estDurationSec - clipsDurationSec : 0;
 
   const clipPlayheadSec = Math.max(0, toClipTime(playheadSec));
   const allVideoClipsMuted =
@@ -149,7 +161,7 @@ export const VoiceoverPanel: React.FC = () => {
     setGlobalNotice(`ดึงข้อความจากซับไตเติล ${subtitles.length} บรรทัดมาใส่บทพากย์แล้ว`);
   };
 
-  const handleSuggestScript = async () => {
+  const handleSuggestScript = async (adjustExisting = false) => {
     if (!aiSettings?.hasApiKey) {
       setError('กรุณาตั้งค่า Gemini API Key ก่อนใช้งาน AI ร่างบทพากย์');
       return;
@@ -162,13 +174,19 @@ export const VoiceoverPanel: React.FC = () => {
         subtitles,
         videoDurationSec: clipsDurationSec || 15,
         goal: goalHint.trim() || undefined,
+        existingScript: adjustExisting && script.trim() ? script.trim() : undefined,
+        pacingStyle: style.trim() || undefined,
         speakerMode,
         language,
         model: aiSettings.defaultModel || 'gemini-4-hydrogen',
       });
       if (drafted) {
         setScript(drafted);
-        setGlobalNotice('AI ร่างบทพากย์เสร็จแล้ว สามารถปรับแก้ข้อความก่อนกดสังเคราะห์ได้');
+        setGlobalNotice(
+          adjustExisting
+            ? 'AI ปรับความยาวบทพากย์ให้พอดีกับคลิปแล้ว สามารถตรวจคำก่อนกดสังเคราะห์ได้'
+            : 'AI ร่างบทพากย์เสร็จแล้ว สามารถปรับแก้ข้อความก่อนกดสังเคราะห์ได้'
+        );
       }
     } catch (err) {
       setError((err as Error).message);
@@ -235,15 +253,19 @@ export const VoiceoverPanel: React.FC = () => {
     }
   };
 
-  const handlePlaceDraft = (startAtClipSec: number) => {
+  const handlePlaceDraft = (startAtClipSec: number, speed = 1.0) => {
     if (!draftResult) return;
+    const clampedSpeed = Math.max(0.7, Math.min(1.4, Number(speed.toFixed(2))));
     addVoiceoverClip({
       path: draftResult.path,
       name: draftResult.name,
       mediaUrl: draftResult.mediaUrl,
       durationSec: draftResult.durationSec,
+      sourceDurationSec: draftResult.durationSec,
+      trimStartSec: 0,
       clipStartSec: Math.max(0, Number(startAtClipSec.toFixed(2))),
       volume: 1.0,
+      speed: clampedSpeed,
       fadeInSec: 0.05,
       fadeOutSec: 0.1,
       enabled: true,
@@ -256,6 +278,27 @@ export const VoiceoverPanel: React.FC = () => {
       language,
       model,
     });
+  };
+
+  const handleFitVoToClip = (vo: VoiceoverClip) => {
+    const remainingClipSec = Math.max(0.5, clipsDurationSec - vo.clipStartSec);
+    if (remainingClipSec <= 0.5 || vo.durationSec <= 0.1) return;
+    const idealSpeed = vo.durationSec / remainingClipSec;
+    const clampedSpeed = Math.max(0.75, Math.min(1.35, Number(idealSpeed.toFixed(2))));
+    updateVoiceoverClip(vo.id, { speed: clampedSpeed });
+    if (idealSpeed < 0.75) {
+      setGlobalNotice(
+        `ปรับความเร็วเป็น ${clampedSpeed.toFixed(2)}x แล้ว (เสียงเดิมสั้นกว่าคลิปมาก แนะนำให้กด "ปรับความยาวบทให้พอดีคลิป" หรือวางพากย์เพิ่มอีกท่อนเพื่อไม่ให้เสียงยาน)`
+      );
+    } else if (idealSpeed > 1.35) {
+      setGlobalNotice(
+        `ปรับความเร็วเป็น ${clampedSpeed.toFixed(2)}x แล้ว (เสียงเดิมยาวกว่าคลิปมาก แนะนำให้ย่อบทพากย์เพื่อให้ฟังสบาย)`
+      );
+    } else {
+      setGlobalNotice(
+        `ปรับความเร็วเสียงพากย์เป็น ${clampedSpeed.toFixed(2)}x ให้พอดีความยาวคลิป (${remainingClipSec.toFixed(1)}s) แล้ว`
+      );
+    }
   };
 
   const handleGenerateSubtitlesFromVo = async (vo: VoiceoverClip) => {
@@ -341,9 +384,19 @@ export const VoiceoverPanel: React.FC = () => {
           <div className="overlay-slider-head">
             <label htmlFor="vo-script-input">บทพากย์</label>
             <span className="muted-text">
-              {charCount}/2500 ตัวอักษร {estDurationSec > 0 ? `• ~${estDurationSec} วิ` : ''}
+              {charCount}
+              {targetScriptChars > 0 ? `/${targetScriptChars} เป้าหมาย` : '/2500'} ตัวอักษร
+              {estDurationSec > 0 ? ` • ~${estDurationSec.toFixed(1)} วิ` : ''}
+              {clipsDurationSec > 0 ? ` / คลิป ${clipsDurationSec.toFixed(1)} วิ` : ''}
             </span>
           </div>
+          {clipsDurationSec > 0 && estDurationSec > 0 && Math.abs(estDiffSec) >= 1.5 && (
+            <div className="muted-text" style={{ fontSize: '0.75rem' }}>
+              {estDiffSec < 0
+                ? `⏱️ บทปัจจุบันสั้นกว่าคลิปประมาณ ${Math.abs(estDiffSec).toFixed(1)} วิ (แนะนำเพิ่มอีก ~${Math.max(10, targetScriptChars - charCount)} ตัวอักษร หรือกด "ปรับความยาวบทให้พอดีคลิป")`
+                : `⏱️ บทปัจจุบันยาวกว่าคลิปประมาณ ${estDiffSec.toFixed(1)} วิ (แนะนำย่อลง ~${Math.max(10, charCount - targetScriptChars)} ตัวอักษร หรือกด "ปรับความยาวบทให้พอดีคลิป")`}
+            </div>
+          )}
           <textarea
             ref={scriptInputRef}
             id="vo-script-input"
@@ -370,10 +423,21 @@ export const VoiceoverPanel: React.FC = () => {
               type="button"
               className="btn-sm"
               disabled={suggesting || !hasBackend}
-              onClick={() => void handleSuggestScript()}
+              onClick={() => void handleSuggestScript(false)}
             >
               {suggesting ? 'กำลังร่างบท...' : '✨ ให้ AI ร่างบทจากคลิป'}
             </button>
+            {script.trim().length > 0 && clipsDurationSec > 0 && (
+              <button
+                type="button"
+                className="btn-sm"
+                disabled={suggesting || !hasBackend}
+                onClick={() => void handleSuggestScript(true)}
+                title={`ให้ AI ขยายหรือย่อบทปัจจุบันให้พอดีกับความยาวคลิป ${clipsDurationSec.toFixed(1)} วินาที`}
+              >
+                {suggesting ? 'กำลังปรับบท...' : `📏 ปรับบทให้พอดีคลิป (${clipsDurationSec.toFixed(0)} วิ)`}
+              </button>
+            )}
             {speakerMode === 'dialogue' && (
               <button
                 type="button"
@@ -565,37 +629,65 @@ export const VoiceoverPanel: React.FC = () => {
         )}
 
         {/* Draft Audition Preview BEFORE committing to Timeline */}
-        {draftResult && (
-          <div className="ai-plan-box">
-            <div className="panel-header">
-              <strong>
-                ผลลัพธ์พร้อมลองฟัง ({draftResult.durationSec.toFixed(1)}s)
-                {draftResult.cached ? ' • แคช' : ''}
-              </strong>
+        {draftResult && (() => {
+          const idealFitSpeed =
+            clipsDurationSec > 0.5 && draftResult.durationSec > 0.1
+              ? Number((draftResult.durationSec / clipsDurationSec).toFixed(2))
+              : 1;
+          const needsFit =
+            clipsDurationSec > 0.5 && Math.abs(draftResult.durationSec - clipsDurationSec) >= 0.6;
+          const isNaturalFitRange = idealFitSpeed >= 0.8 && idealFitSpeed <= 1.25;
+          const clampedFitSpeed = Math.max(0.75, Math.min(1.35, idealFitSpeed));
+          return (
+            <div className="ai-plan-box">
+              <div className="panel-header">
+                <strong>
+                  ผลลัพธ์พร้อมลองฟัง ({draftResult.durationSec.toFixed(1)}s
+                  {clipsDurationSec > 0 ? ` / คลิป ${clipsDurationSec.toFixed(1)}s` : ''})
+                  {draftResult.cached ? ' • แคช' : ''}
+                </strong>
+              </div>
+              <audio
+                controls
+                src={draftResult.mediaUrl}
+                style={{ inlineSize: '100%', blockSize: '36px' }}
+              />
+              {needsFit && !isNaturalFitRange && (
+                <div className="muted-text" style={{ fontSize: '0.75rem' }}>
+                  {idealFitSpeed < 0.8
+                    ? `💡 เสียงพากย์สั้นกว่าคลิป ${(clipsDurationSec - draftResult.durationSec).toFixed(1)} วิ — แนะนำกด "📏 ปรับบทให้พอดีคลิป" เพื่อขยายบท หรือวางพากย์เพิ่มอีกท่อนกลางคลิป (การยืดเสียงต่ำกว่า 0.80x อาจฟังดูยาน)`
+                    : `💡 เสียงพากย์ยาวกว่าคลิป ${(draftResult.durationSec - clipsDurationSec).toFixed(1)} วิ — แนะนำกด "📏 ปรับบทให้พอดีคลิป" เพื่อย่อบท หรือปรับความเร็วให้พอดีคลิป`}
+                </div>
+              )}
+              <div className="inline-row" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-sm btn-primary"
+                  onClick={() => handlePlaceDraft(clipPlayheadSec, 1.0)}
+                >
+                  + วางที่หัวอ่าน ({formatClock(clipPlayheadSec)})
+                </button>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={() => handlePlaceDraft(0, 1.0)}
+                >
+                  + วางต้นคลิป (0:00)
+                </button>
+                {needsFit && (
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => handlePlaceDraft(0, clampedFitSpeed)}
+                    title={`วางที่ต้นคลิปและปรับความเร็วอัตโนมัติเป็น ${clampedFitSpeed.toFixed(2)}x`}
+                  >
+                    ⚡ วางต้นคลิป &amp; พอดีคลิป ({clampedFitSpeed.toFixed(2)}x)
+                  </button>
+                )}
+              </div>
             </div>
-            <audio
-              controls
-              src={draftResult.mediaUrl}
-              style={{ inlineSize: '100%', blockSize: '36px' }}
-            />
-            <div className="inline-row">
-              <button
-                type="button"
-                className="btn-sm btn-primary"
-                onClick={() => handlePlaceDraft(clipPlayheadSec)}
-              >
-                + วางที่หัวอ่าน ({formatClock(clipPlayheadSec)})
-              </button>
-              <button
-                type="button"
-                className="btn-sm"
-                onClick={() => handlePlaceDraft(0)}
-              >
-                + วางต้นคลิป (0:00)
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Quick Mute Original V1 Audio */}
@@ -653,8 +745,170 @@ export const VoiceoverPanel: React.FC = () => {
 
                 <div className="muted-text">
                   เริ่มที่คลิป {formatClock(vo.clipStartSec)} ({vo.clipStartSec.toFixed(1)}s) • ยาว{' '}
-                  {vo.durationSec.toFixed(1)}s
+                  {(vo.durationSec / Math.max(0.5, Math.min(2, vo.speed ?? 1))).toFixed(1)}s
+                  {Math.abs((vo.speed ?? 1) - 1) > 0.01
+                    ? ` (@ ${(vo.speed ?? 1).toFixed(2)}x)`
+                    : ''}
+                  {(vo.trimStartSec ?? 0) > 0.01 ||
+                  (vo.sourceDurationSec && vo.durationSec < vo.sourceDurationSec - 0.05)
+                    ? ` • ช่วงไฟล์ ${(vo.trimStartSec ?? 0).toFixed(1)}s–${((vo.trimStartSec ?? 0) + vo.durationSec).toFixed(1)}s`
+                    : ''}
                   {vo.voice ? ` • เสียง ${vo.voice}` : ''}
+                </div>
+
+                {/* Split & Trim Voiceover Controls */}
+                {(() => {
+                  const voSpeed = Math.max(0.5, Math.min(2, vo.speed ?? 1));
+                  const effectiveDur = vo.durationSec / voSpeed;
+                  const canSplitAtPlayhead =
+                    clipPlayheadSec >= vo.clipStartSec + 0.25 &&
+                    clipPlayheadSec <= vo.clipStartSec + effectiveDur - 0.25;
+                  const sourceDur = Math.max(
+                    (vo.trimStartSec ?? 0) + vo.durationSec,
+                    vo.sourceDurationSec ?? vo.durationSec
+                  );
+                  const trimStart = Math.max(0, vo.trimStartSec ?? 0);
+                  const maxTrimStart = Math.max(0, Number((sourceDur - 0.3).toFixed(2)));
+                  const maxSegDur = Math.max(0.3, Number((sourceDur - trimStart).toFixed(2)));
+                  const isTrimmed = trimStart > 0.01 || vo.durationSec < sourceDur - 0.05;
+                  return (
+                    <>
+                      <div className="overlay-quick-chips" style={{ marginTop: '4px' }}>
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          disabled={!canSplitAtPlayhead}
+                          title={
+                            canSplitAtPlayhead
+                              ? `ตัดแบ่งเสียงพากย์นี้ตรงตำแหน่งหัวอ่าน (${clipPlayheadSec.toFixed(1)}s)`
+                              : 'เลื่อนหัวอ่านบนไทม์ไลน์มาวางกลางแท่งเสียงพากย์นี้เพื่อตัดแบ่งตรงจุดที่ต้องการ'
+                          }
+                          onClick={() => splitVoiceoverClip(vo.id, clipPlayheadSec)}
+                        >
+                          ✂️ แบ่งที่หัวอ่าน ({formatClock(clipPlayheadSec)})
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          disabled={effectiveDur < 0.6}
+                          title="แบ่งช่วงเสียงพากย์นี้ออกเป็น 2 ท่อน แล้วลากจัดให้ตรงแต่ละฉากบนไทม์ไลน์ VO"
+                          onClick={() => splitVoiceoverClip(vo.id)}
+                        >
+                          ✂️ แบ่งครึ่ง
+                        </button>
+                      </div>
+
+                      <details className="nle-advanced-box" style={{ marginTop: '6px' }}>
+                        <summary>
+                          ตัดแต่งช่วงไฟล์เสียง (Trim){' '}
+                          {isTrimmed
+                            ? `• ${trimStart.toFixed(1)}s–${(trimStart + vo.durationSec).toFixed(1)}s`
+                            : ''}
+                        </summary>
+                        <div className="nle-advanced-content">
+                          <div className="form-group">
+                            <div className="overlay-slider-head">
+                              <label htmlFor={`vo-trim-start-${vo.id}`}>เริ่มตัดในไฟล์เสียง</label>
+                              <span className="overlay-val-pill">{trimStart.toFixed(2)}s</span>
+                            </div>
+                            <input
+                              id={`vo-trim-start-${vo.id}`}
+                              type="range"
+                              min={0}
+                              max={maxTrimStart}
+                              step={0.05}
+                              value={Math.min(trimStart, maxTrimStart)}
+                              onChange={(e) => {
+                                const nextStart = Number(e.target.value);
+                                const nextDur = Math.max(
+                                  0.2,
+                                  Math.min(vo.durationSec, sourceDur - nextStart)
+                                );
+                                updateVoiceoverClip(vo.id, {
+                                  sourceDurationSec: sourceDur,
+                                  trimStartSec: nextStart,
+                                  durationSec: nextDur,
+                                });
+                              }}
+                            />
+                          </div>
+                          <div className="form-group">
+                            <div className="overlay-slider-head">
+                              <label htmlFor={`vo-trim-dur-${vo.id}`}>ความยาวช่วงเสียงที่ตัด</label>
+                              <span className="overlay-val-pill">{vo.durationSec.toFixed(2)}s</span>
+                            </div>
+                            <input
+                              id={`vo-trim-dur-${vo.id}`}
+                              type="range"
+                              min={0.2}
+                              max={maxSegDur}
+                              step={0.05}
+                              value={Math.min(vo.durationSec, maxSegDur)}
+                              onChange={(e) =>
+                                updateVoiceoverClip(vo.id, {
+                                  sourceDurationSec: sourceDur,
+                                  durationSec: Number(e.target.value),
+                                })
+                              }
+                            />
+                          </div>
+                          {isTrimmed && (
+                            <button
+                              type="button"
+                              className="btn-sm"
+                              onClick={() =>
+                                updateVoiceoverClip(vo.id, {
+                                  trimStartSec: 0,
+                                  durationSec: sourceDur,
+                                })
+                              }
+                            >
+                              คืนค่าเต็มไฟล์ ({sourceDur.toFixed(1)}s)
+                            </button>
+                          )}
+                        </div>
+                      </details>
+                    </>
+                  );
+                })()}
+
+                <div className="form-group">
+                  <div className="overlay-slider-head">
+                    <label htmlFor={`vo-speed-${vo.id}`}>ความเร็วเสียงพากย์</label>
+                    <span className="overlay-val-pill">{(vo.speed ?? 1).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    id={`vo-speed-${vo.id}`}
+                    type="range"
+                    min={0.7}
+                    max={1.4}
+                    step={0.02}
+                    value={vo.speed ?? 1}
+                    onChange={(e) =>
+                      updateVoiceoverClip(vo.id, { speed: Number(e.target.value) })
+                    }
+                  />
+                  <div className="overlay-quick-chips" style={{ marginTop: '4px' }}>
+                    {clipsDurationSec > 0.5 && (
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        onClick={() => handleFitVoToClip(vo)}
+                        title="คำนวณความเร็วอัตโนมัติให้เสียงพากย์จบพอดีท้ายคลิป"
+                      >
+                        ⚡ พอดีความยาวคลิป
+                      </button>
+                    )}
+                    {Math.abs((vo.speed ?? 1) - 1) > 0.01 && (
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        onClick={() => updateVoiceoverClip(vo.id, { speed: 1.0 })}
+                      >
+                        รีเซ็ต 1.00x
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="form-group">

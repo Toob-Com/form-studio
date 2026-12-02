@@ -683,7 +683,7 @@ export function buildFfmpegArgs(
   const hasVoiceovers = playableVoiceovers.length > 0;
   const hasOutputAudio = clipsHaveAudio || hasVoiceovers || hasBgm;
 
-  const args: string[] = ['-hide_banner', '-y'];
+  const args: string[] = ['-hide_banner', '-y', '-nostdin'];
 
   // Add clip inputs
   for (const clip of request.clips) {
@@ -747,7 +747,7 @@ export function buildFfmpegArgs(
       );
     } else {
       const safeStart = Math.max(0, firstClip.trimStartSec);
-      args.push('-ss', safeStart.toFixed(3), '-i', path.resolve(firstClip.path));
+      args.push('-ss', safeStart.toFixed(3), '-t', '1.000', '-i', path.resolve(firstClip.path));
     }
     introBlurIndex = nextInputIdx;
     nextInputIdx += 1;
@@ -786,7 +786,7 @@ export function buildFfmpegArgs(
         0,
         lastClip.trimStartSec + Math.max(0, lastClip.durationSec - 0.35)
       );
-      args.push('-ss', safeSeek.toFixed(3), '-i', path.resolve(lastClip.path));
+      args.push('-ss', safeSeek.toFixed(3), '-t', '1.000', '-i', path.resolve(lastClip.path));
     }
     outroBlurIndex = nextInputIdx;
     nextInputIdx += 1;
@@ -1071,15 +1071,20 @@ export function buildFfmpegArgs(
       ? `,apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS`
       : '';
 
-  // Build Voiceover bus ([vo_mix]) — each VO is clip-relative and trimmed before End Credit
+  // Build Voiceover bus ([vo_mix]) — each VO is clip-relative, supports non-destructive trim & speed (atempo), and trimmed before End Credit
   if (hasVoiceovers) {
     playableVoiceovers.forEach((vo, idx) => {
       const voInputIdx = voiceoverIndices[idx];
       const clipStart = Math.max(0, Number(vo.clipStartSec) || 0);
       const globalStart = bookendTiming.clipsStartSec + clipStart;
       const maxAllowedDur = Math.max(0.1, bookendTiming.clipsEndSec - globalStart);
-      const effectiveDur =
-        vo.durationSec > 0 ? Math.min(vo.durationSec, maxAllowedDur) : maxAllowedDur;
+      const voTrimStart = Math.max(0, Number(vo.trimStartSec) || 0);
+      const voSourceDur = Math.max(0.1, Number(vo.durationSec) || maxAllowedDur);
+      const voSpeed = Math.max(0.5, Math.min(2.0, Number.isFinite(vo.speed) ? (vo.speed as number) : 1));
+      const voAtempo = buildAtempoChain(voSpeed);
+      const voAtempoPart = voAtempo ? `,${voAtempo}` : '';
+      const scaledDuration = vo.durationSec > 0 ? voSourceDur / voSpeed : maxAllowedDur;
+      const effectiveDur = Math.min(scaledDuration, maxAllowedDur);
       const voVol = Math.max(0, Math.min(2.0, Number.isFinite(vo.volume) ? vo.volume : 1));
       const voFade = buildAudioFadeFilter(
         effectiveDur,
@@ -1088,8 +1093,12 @@ export function buildFfmpegArgs(
       );
       const delayMs = Math.round(globalStart * 1000);
       const delayPart = delayMs > 10 ? `,adelay=${delayMs}|${delayMs}` : '';
+      const sourceTrimPart =
+        voTrimStart > 0.005 || (vo.sourceDurationSec && voSourceDur < vo.sourceDurationSec - 0.01)
+          ? `,atrim=start=${voTrimStart.toFixed(3)}:duration=${voSourceDur.toFixed(3)},asetpts=PTS-STARTPTS`
+          : '';
       filters.push(
-        `[${voInputIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo,` +
+        `[${voInputIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo${sourceTrimPart}${voAtempoPart},` +
           `atrim=duration=${maxAllowedDur.toFixed(3)},asetpts=PTS-STARTPTS,` +
           `loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,` +
           `volume=${voVol.toFixed(2)}` +
@@ -1166,12 +1175,22 @@ export function buildFfmpegArgs(
     args.push('-map', '[aout]');
   }
   args.push(...getEncodeFlags(request.encodePreset));
+  const envThreads = Number(process.env.FFMPEG_THREADS);
+  const resolvedThreads =
+    Number.isInteger(envThreads) && envThreads >= 1 && envThreads <= 16
+      ? envThreads
+      : process.env.NODE_ENV === 'production'
+        ? 2
+        : 0;
+  if (resolvedThreads > 0) {
+    args.push('-threads', String(resolvedThreads));
+  }
   if (hasOutputAudio) {
     args.push('-c:a', 'aac', '-ar', '48000', '-b:a', '192k');
   } else {
     args.push('-an');
   }
-  args.push('-movflags', '+faststart', outResolved);
+  args.push('-max_muxing_queue_size', '1024', '-movflags', '+faststart', outResolved);
 
   return { args, totalDurationSec: finalTotalDurationSec, width, height };
 }
@@ -1267,42 +1286,123 @@ export async function renderProjectVideo(
     await new Promise<void>((resolve, reject) => {
       const child = spawn(ffmpegPath, args, {
         windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
         env: buildFfmpegSpawnEnv(),
       });
       let stderrTail = '';
       let cancelled = false;
+      let stalled = false;
+      let settled = false;
+      let lastActivityAt = Date.now();
+      let lastPercent = 2;
+      let lastElapsedSec = 0;
+      let lastMessage = 'กำลังเตรียมสตรีมวิดีโอและฟิลเตอร์ FFmpeg...';
+      let sigkillTimer: NodeJS.Timeout | null = null;
+
+      const stallTimeoutMs = Math.max(
+        20_000,
+        Number(process.env.FFMPEG_STALL_TIMEOUT_MS) || 90_000
+      );
+
+      const cleanupTimers = () => {
+        clearInterval(watchdogTimer);
+        if (sigkillTimer) {
+          clearTimeout(sigkillTimer);
+          sigkillTimer = null;
+        }
+      };
+
+      const terminateChild = () => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore if already exited
+        }
+        if (!sigkillTimer) {
+          sigkillTimer = setTimeout(() => {
+            if (!settled) {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+            }
+          }, 3000);
+          sigkillTimer.unref?.();
+        }
+      };
+
+      const watchdogTimer = setInterval(() => {
+        if (settled) return;
+        const idleMs = Date.now() - lastActivityAt;
+        if (idleMs >= stallTimeoutMs) {
+          stalled = true;
+          terminateChild();
+          return;
+        }
+        // Emit periodic heartbeat so multi-worker web servers keep job.updatedAt fresh
+        onProgress?.({
+          percent: lastPercent,
+          elapsedSec: lastElapsedSec,
+          message:
+            lastPercent >= 99
+              ? 'กำลังจัดเรียงไฟล์ MP4 (faststart)...'
+              : lastMessage,
+        });
+      }, 5000);
+      watchdogTimer.unref?.();
 
       if (registerCancel) {
         registerCancel(() => {
           cancelled = true;
-          child.kill('SIGTERM');
+          terminateChild();
         });
       }
 
       onProgress?.({
-        percent: 2,
-        elapsedSec: 0,
-        message: 'กำลังเตรียมสตรีมวิดีโอและฟิลเตอร์ FFmpeg...',
+        percent: lastPercent,
+        elapsedSec: lastElapsedSec,
+        message: lastMessage,
       });
 
       child.stderr.on('data', (chunk: Buffer) => {
+        lastActivityAt = Date.now();
         const text = chunk.toString('utf8');
         stderrTail = (stderrTail + text).slice(-6000);
         const sec = parseFfmpegTimeSeconds(text);
         if (sec !== null && totalDurationSec > 0) {
           const percent = Math.min(99, Math.max(2, Math.round((sec / totalDurationSec) * 100)));
+          lastPercent = percent;
+          lastElapsedSec = sec;
+          lastMessage = `กำลังเรนเดอร์ (${percent}%)`;
           onProgress?.({
             percent,
             elapsedSec: sec,
-            message: `กำลังเรนเดอร์ (${percent}%)`,
+            message: lastMessage,
           });
         }
       });
 
-      child.on('error', (err) => reject(err));
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
+        reject(err);
+      });
       child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
         if (cancelled) {
           reject(new Error('ยกเลิกการส่งออกวิดีโอแล้ว'));
+          return;
+        }
+        if (stalled) {
+          reject(
+            new Error(
+              'การเรนเดอร์หยุดนิ่งเกินกำหนด (FFmpeg ไม่ตอบสนอง) กรุณาลองส่งออกใหม่อีกครั้ง หรือเลือกโหมด "เร็ว" / ลดความละเอียดเป็น 720p'
+            )
+          );
           return;
         }
         if (code !== 0) {
@@ -1462,7 +1562,7 @@ export async function extractMergedAudioBase64(
   const outMp3 = path.join(tempDir, 'speech_mix.mp3');
 
   try {
-    const args: string[] = ['-hide_banner', '-y'];
+    const args: string[] = ['-hide_banner', '-y', '-nostdin'];
     const filters: string[] = [];
     let audioInputIdx = 0;
 
@@ -1577,7 +1677,7 @@ export async function renderPreviewSnapshot(
         'utf8'
       );
 
-      const args: string[] = ['-hide_banner', '-y'];
+      const args: string[] = ['-hide_banner', '-y', '-nostdin'];
       const filters: string[] = [];
       let nextIdx = 0;
       const firstClip = request.clips[0];
@@ -1679,7 +1779,7 @@ export async function renderPreviewSnapshot(
         'utf8'
       );
 
-      const args: string[] = ['-hide_banner', '-y'];
+      const args: string[] = ['-hide_banner', '-y', '-nostdin'];
       const filters: string[] = [];
       let nextIdx = 0;
       const lastClip = request.clips[request.clips.length - 1];
@@ -1764,7 +1864,7 @@ export async function renderPreviewSnapshot(
       throw new Error('ไม่พบตำแหน่งเวลาที่เลือกบนไทม์ไลน์');
     }
     const activeClip = pos.activeSegment.clip;
-    const args: string[] = ['-hide_banner', '-y'];
+    const args: string[] = ['-hide_banner', '-y', '-nostdin'];
 
     if (activeClip.kind === 'image') {
       args.push('-i', path.resolve(activeClip.path));

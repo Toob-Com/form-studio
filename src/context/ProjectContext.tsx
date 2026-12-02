@@ -266,6 +266,7 @@ interface ProjectContextValue {
   voiceovers: VoiceoverClip[];
   addVoiceoverClip: (clip: Omit<VoiceoverClip, 'id'> & { id?: string }) => void;
   updateVoiceoverClip: (id: string, patch: Partial<VoiceoverClip>) => void;
+  splitVoiceoverClip: (id: string, splitAtClipSec?: number) => boolean;
   removeVoiceoverClip: (id: string) => void;
   muteAllClips: (muted: boolean) => void;
   bgm: BgmOptions | null;
@@ -1049,11 +1050,18 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const addVoiceoverClip = useCallback(
     (clip: Omit<VoiceoverClip, 'id'> & { id?: string }) => {
+      const sourceDur = Math.max(0.2, Number(clip.sourceDurationSec ?? clip.durationSec) || 0.2);
+      const trimStart = Math.max(0, Math.min(sourceDur - 0.2, Number(clip.trimStartSec) || 0));
+      const dur = Math.max(0.2, Math.min(sourceDur - trimStart, Number(clip.durationSec) || sourceDur));
       const nextClip: VoiceoverClip = {
         ...clip,
         id: clip.id || makeId('vo'),
+        sourceDurationSec: Number(sourceDur.toFixed(2)),
+        trimStartSec: Number(trimStart.toFixed(2)),
+        durationSec: Number(dur.toFixed(2)),
         clipStartSec: Math.max(0, Number((clip.clipStartSec || 0).toFixed(2))),
         volume: Math.max(0, Math.min(2, Number.isFinite(clip.volume) ? clip.volume : 1)),
+        speed: Math.max(0.5, Math.min(2, Number.isFinite(clip.speed) ? (clip.speed as number) : 1)),
         fadeInSec: clip.fadeInSec ?? 0.05,
         fadeOutSec: clip.fadeOutSec ?? 0.1,
         enabled: clip.enabled ?? true,
@@ -1075,10 +1083,29 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           voiceovers: p.voiceovers.map((vo) => {
             if (vo.id !== id) return vo;
             const merged = { ...vo, ...patch };
+            const sourceDur = Math.max(
+              0.2,
+              Number(merged.sourceDurationSec ?? vo.sourceDurationSec ?? vo.durationSec) || 0.2
+            );
+            const trimStart = Math.max(
+              0,
+              Math.min(sourceDur - 0.2, Number(merged.trimStartSec ?? 0) || 0)
+            );
+            const dur = Math.max(
+              0.2,
+              Math.min(sourceDur - trimStart, Number(merged.durationSec) || 0.2)
+            );
+            merged.sourceDurationSec = Number(sourceDur.toFixed(2));
+            merged.trimStartSec = Number(trimStart.toFixed(2));
+            merged.durationSec = Number(dur.toFixed(2));
             merged.clipStartSec = Math.max(0, Number((merged.clipStartSec || 0).toFixed(2)));
             merged.volume = Math.max(
               0,
               Math.min(2, Number.isFinite(merged.volume) ? Number(merged.volume.toFixed(2)) : 1)
+            );
+            merged.speed = Math.max(
+              0.5,
+              Math.min(2, Number.isFinite(merged.speed) ? Number((merged.speed as number).toFixed(2)) : 1)
             );
             return merged;
           }),
@@ -1087,6 +1114,66 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       );
     },
     [commit]
+  );
+
+  const splitVoiceoverClip = useCallback(
+    (id: string, splitAtClipSec?: number): boolean => {
+      const target = present.voiceovers.find((v) => v.id === id);
+      if (!target) return false;
+      const voSpeed = Math.max(0.5, Math.min(2, target.speed ?? 1));
+      const effectiveDur = target.durationSec / voSpeed;
+      if (effectiveDur < 0.6) {
+        setGlobalNotice('ช่วงเสียงพากย์นี้สั้นเกินไปสำหรับการแบ่ง (ต้องยาวอย่างน้อย 0.6 วิ)');
+        return false;
+      }
+
+      let offsetTimelineSec = effectiveDur / 2;
+      if (typeof splitAtClipSec === 'number' && Number.isFinite(splitAtClipSec)) {
+        const candidate = splitAtClipSec - target.clipStartSec;
+        if (candidate >= 0.25 && candidate <= effectiveDur - 0.25) {
+          offsetTimelineSec = candidate;
+        }
+      }
+
+      const offsetSourceSec = Number((offsetTimelineSec * voSpeed).toFixed(2));
+      const baseTrim = Math.max(0, Number(target.trimStartSec) || 0);
+      const sourceDur = Math.max(
+        baseTrim + target.durationSec,
+        Number(target.sourceDurationSec ?? target.durationSec) || target.durationSec
+      );
+      const firstDur = Math.max(0.2, offsetSourceSec);
+      const secondDur = Math.max(0.2, Number((target.durationSec - firstDur).toFixed(2)));
+      const cleanName = target.name.replace(/\s*\(\d+\)$/, '');
+
+      const part1: VoiceoverClip = {
+        ...target,
+        name: `${cleanName} (1)`,
+        sourceDurationSec: Number(sourceDur.toFixed(2)),
+        trimStartSec: Number(baseTrim.toFixed(2)),
+        durationSec: Number(firstDur.toFixed(2)),
+      };
+      const part2: VoiceoverClip = {
+        ...target,
+        id: makeId('vo'),
+        name: `${cleanName} (2)`,
+        sourceDurationSec: Number(sourceDur.toFixed(2)),
+        trimStartSec: Number((baseTrim + firstDur).toFixed(2)),
+        durationSec: secondDur,
+        clipStartSec: Number((target.clipStartSec + offsetTimelineSec).toFixed(2)),
+      };
+
+      commit((p) => ({
+        ...p,
+        voiceovers: p.voiceovers
+          .flatMap((v) => (v.id === id ? [part1, part2] : [v]))
+          .sort((a, b) => a.clipStartSec - b.clipStartSec),
+      }));
+      setGlobalNotice(
+        `แบ่งเสียงพากย์เป็น 2 ช่วงแล้ว — ลากแท่งบนไทม์ไลน์ VO หรือเลื่อนจุดเริ่มเพื่อจัดให้ตรงแต่ละฉากได้เลย`
+      );
+      return true;
+    },
+    [commit, present.voiceovers]
   );
 
   const removeVoiceoverClip = useCallback(
@@ -1715,6 +1802,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         voiceovers: present.voiceovers,
         addVoiceoverClip,
         updateVoiceoverClip,
+        splitVoiceoverClip,
         removeVoiceoverClip,
         muteAllClips,
         bgm: present.bgm,

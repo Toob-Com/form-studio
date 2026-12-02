@@ -154,6 +154,7 @@ export function createDefaultOutro(template: OutroTemplateId = 'brand-clinic'): 
     enabled: false,
     ...preset.defaults,
     logoScale: 0.24,
+    textScale: 1.0,
   };
 }
 
@@ -162,9 +163,10 @@ export type OutroLayoutPlan = BookendLayoutPlan;
 export function getOutroLayoutPlan(
   aspect: AspectPreset,
   resolution: ResolutionTier,
-  hasLogo: boolean
+  hasLogo: boolean,
+  textScale = 1.0
 ): OutroLayoutPlan {
-  return getBookendLayoutPlan(aspect, resolution, hasLogo);
+  return getBookendLayoutPlan(aspect, resolution, hasLogo, textScale);
 }
 
 /**
@@ -179,7 +181,7 @@ export function generateOutroAssContent(
 ): string {
   const dur = Math.max(1.5, Math.min(12, outro.durationSec || 3.5));
   const hasLogo = Boolean(outro.logoPath);
-  const layout = getOutroLayoutPlan(aspect, resolution, hasLogo);
+  const layout = getOutroLayoutPlan(aspect, resolution, hasLogo, outro.textScale ?? 1.0);
   const { width, height } = layout;
   const cx = Math.round(width / 2);
   const theme = OUTRO_BG_THEMES[outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
