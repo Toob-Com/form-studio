@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeSubtitleCue } from '../../shared/subtitleUtils';
 import { useProject, type InspectorTabId } from '../context/ProjectContext';
 import { AiAssistPanel } from './AiAssistPanel';
@@ -44,7 +44,81 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
     subtitleFontSize,
     clipsDurationSec,
   } = useProject();
+  const tablistRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [canScrollStart, setCanScrollStart] = useState(false);
+  const [canScrollEnd, setCanScrollEnd] = useState(false);
+  const [usesFallbackFade, setUsesFallbackFade] = useState(false);
+
+  const syncScrollHints = useCallback(() => {
+    const el = tablistRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 1) {
+      setCanScrollStart(false);
+      setCanScrollEnd(false);
+      return;
+    }
+    setCanScrollStart(el.scrollLeft > 2);
+    setCanScrollEnd(el.scrollLeft < maxScroll - 2);
+  }, []);
+
+  useEffect(() => {
+    if (collapsed) return;
+    const el = tablistRef.current;
+    if (!el) return;
+
+    const supportsScrollTimeline =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('animation-timeline', 'scroll()');
+    setUsesFallbackFade(!supportsScrollTimeline);
+
+    syncScrollHints();
+
+    const firstTab = el.firstElementChild;
+    const lastTab = el.lastElementChild;
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined' && firstTab && lastTab) {
+      io = new IntersectionObserver(
+        (entries) => {
+          for (const { target, intersectionRatio } of entries) {
+            if (target === firstTab) setCanScrollStart(intersectionRatio < 1);
+            if (target === lastTab) setCanScrollEnd(intersectionRatio < 1);
+          }
+        },
+        { root: el, threshold: 1, rootMargin: '1px' }
+      );
+      io.observe(firstTab);
+      io.observe(lastTab);
+    }
+
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncScrollHints()) : null;
+    ro?.observe(el);
+
+    const onWheel = (ev: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+        ev.preventDefault();
+        el.scrollLeft += ev.deltaY;
+      }
+    };
+
+    el.addEventListener('scroll', syncScrollHints, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      io?.disconnect();
+      ro?.disconnect();
+      el.removeEventListener('scroll', syncScrollHints);
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [collapsed, syncScrollHints]);
+
+  const scrollTabsBy = (deltaPx: number) => {
+    tablistRef.current?.scrollBy({ left: deltaPx, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     const idx = TABS.findIndex((t) => t.id === activeInspectorTab);
@@ -53,7 +127,8 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
         behavior: 'smooth',
         inline: 'nearest',
         block: 'nearest',
-      });
+        container: 'nearest',
+      } as ScrollIntoViewOptions);
     }
   }, [activeInspectorTab]);
 
@@ -104,8 +179,25 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
   return (
     <aside className="nle-dock-pane nle-inspector-pane" aria-label="แผงเครื่องมือตรวจสอบและส่งออก">
       <div className="nle-inspector-top">
+        {canScrollStart && (
+          <button
+            type="button"
+            className="nle-tab-scroll-btn nle-tab-scroll-start"
+            title="เลื่อนดูแท็บด้านซ้าย"
+            aria-label="เลื่อนดูแท็บด้านซ้าย"
+            tabIndex={-1}
+            onClick={() => scrollTabsBy(-160)}
+          >
+            ‹
+          </button>
+        )}
         <div
-          className="nle-tablist"
+          ref={tablistRef}
+          className={`nle-tablist${
+            usesFallbackFade
+              ? `${canScrollStart ? ' more-start' : ''}${canScrollEnd ? ' more-end' : ''}`
+              : ''
+          }`}
           role="tablist"
           aria-label="หมวดเครื่องมือ"
           onKeyDown={handleTabKeyDown}
@@ -154,6 +246,18 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
             );
           })}
         </div>
+        {canScrollEnd && (
+          <button
+            type="button"
+            className="nle-tab-scroll-btn nle-tab-scroll-end"
+            title="เลื่อนดูแท็บด้านขวา"
+            aria-label="เลื่อนดูแท็บด้านขวา"
+            tabIndex={-1}
+            onClick={() => scrollTabsBy(160)}
+          >
+            ›
+          </button>
+        )}
         {onToggleCollapse && (
           <button
             type="button"

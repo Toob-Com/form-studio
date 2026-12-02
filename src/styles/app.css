@@ -1,5 +1,29 @@
 @layer reset, base, components, utilities;
 
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
 :root {
   color-scheme: light dark;
 
@@ -837,8 +861,66 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
+    scroll-snap-type: inline proximity;
+    --fade-size: 2rem;
+    --fade-dir: right;
+    --fade-start-pos: 0;
+    --fade-end-pos: 100%;
+    scroll-padding-inline: var(--fade-size);
     background-color: var(--bg-panel);
     min-inline-size: 0;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 /
+        var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 /
+        var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    transition: --fade-start 0.2s, --fade-end 0.2s;
+  }
+
+  .nle-tablist:dir(rtl) {
+    --fade-dir: left;
+    --fade-start-pos: 100%;
+    --fade-end-pos: 0;
+  }
+
+  .nle-tablist.more-start {
+    --fade-start: var(--fade-size);
+  }
+
+  .nle-tablist.more-end {
+    --fade-end: var(--fade-size);
+  }
+
+  .nle-tab-scroll-btn {
+    flex: 0 0 auto;
+    min-inline-size: 26px;
+    min-block-size: 38px;
+    padding-inline: 5px;
+    border: 0;
+    border-radius: 0;
+    background-color: var(--bg-panel);
+    color: var(--text-main);
+    font-size: 1.05rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .nle-tab-scroll-btn.nle-tab-scroll-start {
+    border-inline-end: 1px solid var(--border-subtle);
+  }
+
+  .nle-tab-scroll-btn.nle-tab-scroll-end {
+    border-inline-start: 1px solid var(--border-subtle);
+  }
+
+  .nle-tab-scroll-btn:hover {
+    background-color: var(--bg-hover);
+    color: var(--brand);
   }
 
   .nle-inspector-collapse {
@@ -858,14 +940,16 @@
 
   .nle-tab {
     position: relative;
-    flex: 1 0 auto;
+    flex: none;
+    scroll-snap-align: start;
+    white-space: nowrap;
     min-block-size: 38px;
     border: 0;
     border-radius: 0;
     background-color: transparent;
     color: var(--text-muted);
     font-size: 0.82rem;
-    padding-inline: 10px;
+    padding-inline: 9px;
   }
 
   .nle-tab[aria-selected='true'] {
