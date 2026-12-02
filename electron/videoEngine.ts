@@ -631,6 +631,9 @@ export function buildFfmpegArgs(
   }
 
   const activeOverlays = (request.overlays ?? []).filter((ov) => ov.enabled && Boolean(ov.path));
+  const activeVoiceovers = (request.voiceovers ?? []).filter(
+    (vo) => vo.enabled && Boolean(vo.path)
+  );
   const intro = request.intro?.enabled ? request.intro : null;
   const outro = request.outro?.enabled ? request.outro : null;
 
@@ -645,6 +648,11 @@ export function buildFfmpegArgs(
       throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์ภาพซ้อนต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
     }
   }
+  for (const vo of activeVoiceovers) {
+    if (path.resolve(vo.path) === outResolved) {
+      throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์เสียงพากย์ต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
+    }
+  }
   if (intro?.logoPath && path.resolve(intro.logoPath) === outResolved) {
     throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์โลโก้เปิดคลิปต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
   }
@@ -656,7 +664,6 @@ export function buildFfmpegArgs(
   const fps = Math.min(60, Math.max(15, request.fps || 30));
   const clipsHaveAudio = request.clips.some((c) => c.hasAudio && !c.muted);
   const hasBgm = Boolean(request.bgm?.path);
-  const hasOutputAudio = clipsHaveAudio || hasBgm;
 
   const globalSpeed = request.globalSpeed ?? 1;
   const { segments, totalDurationSec: clipsDurationSec } = computeTimelineSegments(
@@ -667,6 +674,14 @@ export function buildFfmpegArgs(
   );
   const bookendTiming = computeBookendTiming(clipsDurationSec, intro, outro);
   const finalTotalDurationSec = bookendTiming.finalTotalDurationSec;
+
+  // Clip-relative voiceovers that fall within the main clips range [0 .. clipsDurationSec)
+  const playableVoiceovers = activeVoiceovers.filter((vo) => {
+    const start = Math.max(0, Number(vo.clipStartSec) || 0);
+    return start < bookendTiming.clipsDurationSec - 0.05;
+  });
+  const hasVoiceovers = playableVoiceovers.length > 0;
+  const hasOutputAudio = clipsHaveAudio || hasVoiceovers || hasBgm;
 
   const args: string[] = ['-hide_banner', '-y'];
 
@@ -692,6 +707,14 @@ export function buildFfmpegArgs(
       args.push('-ss', bgmStartSec.toFixed(3));
     }
     args.push('-i', path.resolve(request.bgm.path));
+    nextInputIdx += 1;
+  }
+
+  // Optional Voiceover inputs (clip-relative)
+  const voiceoverIndices: number[] = [];
+  for (const vo of playableVoiceovers) {
+    args.push('-i', path.resolve(vo.path));
+    voiceoverIndices.push(nextInputIdx);
     nextInputIdx += 1;
   }
 
@@ -1044,9 +1067,60 @@ export function buildFfmpegArgs(
   const clipsStartMs = Math.round(bookendTiming.clipsStartSec * 1000);
   const clipDelayFilter = clipsStartMs > 10 ? `,adelay=${clipsStartMs}|${clipsStartMs}` : '';
   const padBookendAudio =
-    bookendTiming.outroEnabled || clipsStartMs > 10
+    bookendTiming.outroEnabled || clipsStartMs > 10 || hasVoiceovers
       ? `,apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS`
       : '';
+
+  // Build Voiceover bus ([vo_mix]) — each VO is clip-relative and trimmed before End Credit
+  if (hasVoiceovers) {
+    playableVoiceovers.forEach((vo, idx) => {
+      const voInputIdx = voiceoverIndices[idx];
+      const clipStart = Math.max(0, Number(vo.clipStartSec) || 0);
+      const globalStart = bookendTiming.clipsStartSec + clipStart;
+      const maxAllowedDur = Math.max(0.1, bookendTiming.clipsEndSec - globalStart);
+      const effectiveDur =
+        vo.durationSec > 0 ? Math.min(vo.durationSec, maxAllowedDur) : maxAllowedDur;
+      const voVol = Math.max(0, Math.min(2.0, Number.isFinite(vo.volume) ? vo.volume : 1));
+      const voFade = buildAudioFadeFilter(
+        effectiveDur,
+        vo.fadeInSec ?? 0.05,
+        vo.fadeOutSec ?? 0.1
+      );
+      const delayMs = Math.round(globalStart * 1000);
+      const delayPart = delayMs > 10 ? `,adelay=${delayMs}|${delayMs}` : '';
+      filters.push(
+        `[${voInputIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo,` +
+          `atrim=duration=${maxAllowedDur.toFixed(3)},asetpts=PTS-STARTPTS,` +
+          `loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,` +
+          `volume=${voVol.toFixed(2)}` +
+          `${voFade ? `,${voFade}` : ''}` +
+          `${delayPart},apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS[vo${idx}]`
+      );
+    });
+    if (playableVoiceovers.length === 1) {
+      filters.push('[vo0]anull[vo_mix]');
+    } else {
+      const voPins = playableVoiceovers.map((_, idx) => `[vo${idx}]`).join('');
+      filters.push(
+        `${voPins}amix=inputs=${playableVoiceovers.length}:duration=first:dropout_transition=0:normalize=0[vo_mix]`
+      );
+    }
+  }
+
+  // Combine clip audio + voiceover bus into foreground [speech_bus]
+  const hasSpeechBus = clipsHaveAudio || hasVoiceovers;
+  if (clipsHaveAudio && hasVoiceovers) {
+    const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${clipDelayFilter}${padBookendAudio}`;
+    filters.push(
+      `${origPrep}[orig_ready]`,
+      '[orig_ready][vo_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[speech_bus]'
+    );
+  } else if (clipsHaveAudio && request.bgm?.path) {
+    const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${clipDelayFilter}${padBookendAudio}`;
+    filters.push(`${origPrep}[speech_bus]`);
+  } else if (hasVoiceovers) {
+    filters.push('[vo_mix]anull[speech_bus]');
+  }
 
   if (request.bgm?.path) {
     const vol = Math.max(0.05, Math.min(1.0, request.bgm.volume ?? 0.35));
@@ -1063,25 +1137,25 @@ export function buildFfmpegArgs(
       `atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS,` +
       `loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,volume=${vol.toFixed(2)}`;
 
-    if (clipsHaveAudio) {
-      const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${clipDelayFilter}${padBookendAudio}`;
+    if (hasSpeechBus) {
       if (request.bgm.duckSpeech) {
         filters.push(
-          `${origPrep},asplit=2[orig_sc][orig_mix]`,
+          '[speech_bus]asplit=2[orig_sc][orig_mix]',
           `${bgmBase}[bgm_pre]`,
           `[bgm_pre][orig_sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[bgm_duck]`,
           '[orig_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]'
         );
       } else {
         filters.push(
-          `${origPrep}[orig_mix]`,
           `${bgmBase}${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[bgm_ready]`,
-          '[orig_mix][bgm_ready]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]'
+          '[speech_bus][bgm_ready]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]'
         );
       }
     } else {
       filters.push(`${bgmBase}${bgmFadeFilter ? `,${bgmFadeFilter}` : ''}[aout]`);
     }
+  } else if (hasVoiceovers) {
+    filters.push('[speech_bus]alimiter=limit=0.95[aout]');
   } else if (clipsHaveAudio) {
     const clipOnlyChain = clipFadeFilter || 'anull';
     filters.push(`[abase]${clipOnlyChain}${clipDelayFilter}${padBookendAudio}[aout]`);

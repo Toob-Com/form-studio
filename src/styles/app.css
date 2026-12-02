@@ -180,7 +180,7 @@
   /* ===== Windows NLE Full-Viewport Application Shell ===== */
   .nle-shell {
     display: grid;
-    grid-template-rows: 46px minmax(0, 1fr) 5px var(--nle-timeline-h, 268px) 26px;
+    grid-template-rows: 46px minmax(0, 1fr) 5px var(--nle-timeline-h, 286px) 26px;
     block-size: 100dvb;
     inline-size: 100%;
     overflow: hidden;
@@ -1010,7 +1010,7 @@
 
   .nle-track-headers {
     display: grid;
-    grid-template-rows: 26px 38px 64px 42px 38px;
+    grid-template-rows: 24px 34px 58px 36px 34px 34px;
     background-color: #151923;
     border-inline-end: 1px solid #262d3d;
   }
@@ -1057,6 +1057,10 @@
     background-color: #c084fc;
   }
 
+  .nle-track-tag.tag-vo {
+    background-color: #f472b6;
+  }
+
   .nle-track-tag.tag-a1 {
     background-color: #34d399;
   }
@@ -1071,7 +1075,7 @@
   .nle-lanes-canvas {
     position: relative;
     display: grid;
-    grid-template-rows: 26px 38px 64px 42px 38px;
+    grid-template-rows: 24px 34px 58px 36px 34px 34px;
     min-block-size: 100%;
   }
 
@@ -2524,6 +2528,33 @@
 }
 
 @layer components {
+  .nle-vo-block {
+    position: absolute;
+    inset-block: 4px;
+    display: flex;
+    align-items: center;
+    padding-inline: 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(244, 114, 182, 0.72);
+    background: linear-gradient(90deg, rgba(131, 24, 67, 0.88), rgba(80, 7, 36, 0.92));
+    color: #fce7f3;
+    font-size: 0.74rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .nle-vo-block.is-muted {
+    opacity: 0.45;
+  }
+
+  .nle-vo-block.is-trimming {
+    cursor: grabbing;
+    border-color: #f9a8d4;
+  }
+
   .nle-intro-block {
     position: absolute;
     inset-block: 4px;

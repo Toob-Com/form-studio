@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   GoogleGenAI,
   type GoogleGenAIInteraction,
@@ -9,15 +12,20 @@ import type {
   AiEditPlan,
   AiGeneratePlanRequest,
   AiMusicAnalysis,
+  AiSuggestVoiceoverRequest,
+  AiSynthesizeSpeechRequest,
+  AiTranscribeAudioFileRequest,
   AiTranscribeRequest,
   GeminiModelId,
   SubtitleCue,
   TimelineClip,
+  TtsModelId,
 } from '../shared/types';
 import {
   extractAudioFilePreviewBase64,
   extractClipThumbnailsBase64,
   extractMergedAudioBase64,
+  probeAudioFile,
 } from './videoEngine';
 import { getSubtitleMetrics } from '../shared/subtitleUtils';
 import { SettingsStore } from './settingsStore';
@@ -279,6 +287,16 @@ export class AiService {
       );
     }
     return new GoogleGenAI({ apiKey: key });
+  }
+
+  private async getBetaClient(): Promise<GoogleGenAI> {
+    const { key } = await this.settingsStore.resolveApiKey();
+    if (!key) {
+      throw new Error(
+        'ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาใส่คีย์ในหน้า "ตั้งค่า Google AI" หรือในไฟล์ .env'
+      );
+    }
+    return new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta' });
   }
 
   private async createWithRetryAndFallback(
@@ -640,4 +658,377 @@ export class AiService {
 
     return (interaction.output_text ?? '').trim() || 'ไม่ได้รับข้อความตอบกลับจาก AI';
   }
+
+  async synthesizeSpeech(
+    request: AiSynthesizeSpeechRequest,
+    outputDir: string,
+    fileId?: string
+  ): Promise<{
+    id: string;
+    path: string;
+    name: string;
+    durationSec: number;
+    mimeType: string;
+  }> {
+    const textToSpeak = (request.speechText?.trim() || request.script || '').trim();
+    if (!textToSpeak) {
+      throw new Error('กรุณาพิมพ์บทพากย์ก่อนสังเคราะห์เสียง');
+    }
+    if (textToSpeak.length > 2500) {
+      throw new Error('บทพากย์ยาวเกิน 2,500 ตัวอักษร กรุณาแบ่งเป็นหลายท่อนเพื่อให้เสียงคมชัด');
+    }
+
+    const client = await this.getBetaClient();
+    const candidates: TtsModelId[] =
+      request.model === 'gemini-3.8-flash-lite-tts'
+        ? ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']
+        : ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+
+    let interaction: GoogleGenAIInteraction | null = null;
+    let lastError: unknown;
+
+    for (const model of candidates) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const payload = buildTtsInteractionPayload(request, model);
+          interaction = await client.interactions.create({
+            ...payload,
+            store: false,
+            stream: false,
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          const msg = (err as Error)?.message ?? String(err);
+          const isTransient = /\b(429|503|504|unavailable|high demand|overloaded)\b/i.test(msg);
+          if (!isTransient) throw err;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 700));
+          }
+        }
+      }
+      if (interaction) break;
+    }
+
+    if (!interaction) {
+      throw lastError instanceof Error ? lastError : new Error('สังเคราะห์เสียงไม่สำเร็จ');
+    }
+
+    const outputAudio = interaction.output_audio;
+    if (!outputAudio?.data) {
+      throw new Error('Gemini TTS ไม่ได้ส่งข้อมูลไฟล์เสียงกลับมา กรุณาลองใหม่อีกครั้ง');
+    }
+
+    const rawBytes = Buffer.from(outputAudio.data, 'base64');
+    const wavBytes = ensureWavBuffer(rawBytes, outputAudio.mime_type);
+    const id = fileId || `gen-vo-${crypto.randomUUID()}`;
+    await fs.mkdir(outputDir, { recursive: true });
+    const savedPath = path.join(outputDir, `${id}.wav`);
+    await fs.writeFile(savedPath, wavBytes);
+
+    const probed = await probeAudioFile(savedPath);
+    if (!probed.hasAudioStream) {
+      await fs.unlink(savedPath).catch(() => {});
+      throw new Error('ไฟล์เสียงที่สังเคราะห์ไม่สามารถถอดรหัสได้ กรุณาลองใหม่');
+    }
+
+    const previewLabel = request.script.trim().replace(/\s+/g, ' ').slice(0, 28);
+    const name = previewLabel ? `VO: ${previewLabel}.wav` : `${id}.wav`;
+
+    return {
+      id,
+      path: savedPath,
+      name,
+      durationSec: probed.durationSec,
+      mimeType: 'audio/wav',
+    };
+  }
+
+  async suggestVoiceoverScript(request: AiSuggestVoiceoverRequest): Promise<string> {
+    const client = await this.getClient();
+    const targetDur = Math.max(4, Math.round(request.videoDurationSec || 15));
+    const approxWords = Math.max(12, Math.round(targetDur * 3.5));
+    const langLabel = request.language === 'en' ? 'English' : 'ภาษาไทยที่เป็นธรรมชาติ อ่านออกเสียงลื่นหู';
+
+    const clipSummary =
+      request.clips.length > 0
+        ? request.clips
+            .slice(0, 8)
+            .map((c, idx) => `#${idx + 1} ${c.name} (${c.kind}, ${c.durationSec.toFixed(1)}s)`)
+            .join('\n')
+        : 'ยังไม่มีคลิปในไทม์ไลน์';
+
+    const existingSubs =
+      request.subtitles.length > 0
+        ? request.subtitles
+            .slice(0, 12)
+            .map((s) => `[${s.startSec}s-${s.endSec}s] ${s.text}`)
+            .join('\n')
+        : 'ไม่มีซับไตเติลเดิม';
+
+    const formatGuide =
+      request.speakerMode === 'dialogue'
+        ? 'เขียนเป็นบทสนทนา 2 คน โดยขึ้นต้นแต่ละบรรทัดด้วย "A: " และ "B: " สลับกันอย่างเป็นธรรมชาติ 4–6 บรรทัด ไม่มีคำอธิบายนอกบท'
+        : 'เขียนเป็นบทพากย์สำหรับผู้พูด 1 คน ต่อเนื่องอ่านออกเสียงได้ทันที ไม่มีวงเล็บกำกับเสียง ไม่มีสัญลักษณ์มาร์กดาวน์ และไม่ต้องใส่ชื่อผู้พูด';
+
+    const prompt = [
+      `ความยาวคลิปเป้าหมาย: ประมาณ ${targetDur} วินาที (ความยาวบทพูดประมาณ ${approxWords} คำ)`,
+      `ภาษา: ${langLabel}`,
+      request.goal?.trim() ? `เป้าหมาย/หัวข้อคลิป: ${request.goal.trim()}` : '',
+      `คลิปในไทม์ไลน์:\n${clipSummary}`,
+      `ซับไตเติลที่มีอยู่:\n${existingSubs}`,
+      '',
+      formatGuide,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const interaction = await this.createWithRetryAndFallback(client, request.model, (model) => ({
+      model,
+      system_instruction: VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION,
+      input: prompt,
+      generation_config: {
+        thinking_level: 'low',
+        max_output_tokens: 2048,
+      },
+      store: false,
+    }));
+
+    return (interaction.output_text ?? '').trim();
+  }
+
+  async transcribeAudioFile(request: AiTranscribeAudioFileRequest): Promise<SubtitleCue[]> {
+    const preview = await extractAudioFilePreviewBase64(request.audioPath, 180);
+    const client = await this.getClient();
+    const targetLang = request.language === 'th' ? 'ภาษาไทย (Thai)' : 'English';
+    const offset = Math.max(0, Number(request.offsetSec) || 0);
+
+    let rawTranscript = '';
+    try {
+      const transcribeRes = await client.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'user_input',
+            content: [
+              { type: 'audio', data: preview.base64Mp3, mime_type: 'audio/mp3' },
+              {
+                type: 'text',
+                text: `Transcribe the spoken audio accurately in ${targetLang} with sentence boundaries.`,
+              },
+            ],
+          },
+        ],
+        store: false,
+        stream: false,
+      });
+      rawTranscript = (transcribeRes.output_text ?? '').trim();
+    } catch {
+      rawTranscript = '';
+    }
+
+    const timingRes = await this.createWithRetryAndFallback(client, 'gemini-4-hydrogen', (model) => ({
+      model,
+      system_instruction:
+        'คุณคือผู้เชี่ยวชาญสร้างซับไตเติลภาษาไทย/อังกฤษสำหรับวิดีโอ ฟังไฟล์เสียงพากย์แล้วแบ่งประโยคเป็นช่วงเวลาที่แม่นยำตาม JSON Schema',
+      input: [
+        {
+          type: 'user_input',
+          content: [
+            { type: 'audio', data: preview.base64Mp3, mime_type: 'audio/mp3' },
+            {
+              type: 'text',
+              text: [
+                `ความยาวเสียงพากย์: ${preview.durationSec.toFixed(2)} วินาที`,
+                `ภาษา: ${targetLang}`,
+                rawTranscript ? `ข้อความอ้างอิงจากการถอดเสียง:\n${rawTranscript}` : '',
+                'แบ่งเป็นซับไตเติลช่วงละ 1.5–4 วินาที ข้อความสั้นอ่านง่ายใน 1–2 บรรทัด ส่งกลับเฉพาะ JSON ตามสคีมาเท่านั้น',
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+            },
+          ],
+        },
+      ],
+      generation_config: {
+        thinking_level: 'low',
+        max_output_tokens: 4096,
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: SUBTITLES_JSON_SCHEMA,
+      },
+      store: false,
+    }));
+
+    const jsonText = sanitizeJsonText(timingRes.output_text ?? '');
+    if (!jsonText) return [];
+    const parsed = SubtitlesResponseSchema.parse(JSON.parse(jsonText));
+
+    return parsed.subtitles
+      .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec)
+      .map((c, idx) => {
+        const localStart = Math.max(0, Math.min(preview.durationSec, c.startSec));
+        const localEnd = Math.max(
+          Math.min(preview.durationSec, localStart + 0.4),
+          Math.min(preview.durationSec, c.endSec)
+        );
+        return {
+          id: `vo-sub-${Date.now()}-${idx}`,
+          startSec: Number((offset + localStart).toFixed(2)),
+          endSec: Number((offset + localEnd).toFixed(2)),
+          text: c.text.trim(),
+        };
+      });
+  }
+}
+
+export const VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION =
+  'คุณคือนักเขียนบทพากย์วิดีโอสำหรับธุรกิจสุขภาพ สปา และการนวดแผนไทย (FORM MASSAGE / FORM TTM) ' +
+  'เขียนบทพูดภาษาไทย/อังกฤษที่เป็นธรรมชาติ กระชับ อ่านออกเสียงลื่นหู เหมาะกับวิดีโอโซเชียล ' +
+  'ข้อห้ามสำคัญด้านกฎหมายโฆษณาสถานพยาบาล: ห้ามใช้คำกล่าวอ้างทางการแพทย์เกินจริง เช่น "รักษาหายขาด", "หาย 100%", "การันตีผลลัพธ์", "รักษาโรค" ' +
+  'ให้ใช้ถ้อยคำที่เหมาะสม เช่น "ช่วยผ่อนคลาย", "บรรเทาอาการตึงเมื่อย", "ดูแลสมดุลร่างกาย" แทน';
+
+export interface DialogueTurn {
+  speaker: 'A' | 'B';
+  text: string;
+}
+
+export function parseDialogueTurns(rawScript: string): DialogueTurn[] {
+  const lines = rawScript
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const turns: DialogueTurn[] = [];
+  let nextFallback: 'A' | 'B' = 'A';
+
+  for (const line of lines) {
+    const matchA = /^(?:A|ผู้พูด\s*1|คน(?:ที่)?\s*1|Speaker\s*1)\s*[:：-]\s*(.+)$/i.exec(line);
+    const matchB = /^(?:B|ผู้พูด\s*2|คน(?:ที่)?\s*2|Speaker\s*2)\s*[:：-]\s*(.+)$/i.exec(line);
+    if (matchA) {
+      turns.push({ speaker: 'A', text: matchA[1].trim() });
+      nextFallback = 'B';
+    } else if (matchB) {
+      turns.push({ speaker: 'B', text: matchB[1].trim() });
+      nextFallback = 'A';
+    } else {
+      turns.push({ speaker: nextFallback, text: line });
+      nextFallback = nextFallback === 'A' ? 'B' : 'A';
+    }
+  }
+  return turns.filter((t) => t.text.length > 0);
+}
+
+export function buildTtsInteractionPayload(
+  request: AiSynthesizeSpeechRequest,
+  model: TtsModelId
+): Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming {
+  const textToSpeak = (request.speechText?.trim() || request.script || '').trim();
+  const langCode = request.language === 'en' ? 'en-US' : 'th-TH';
+  const style = request.style?.trim();
+
+  if (request.speakerMode === 'dialogue') {
+    const turns = parseDialogueTurns(textToSpeak);
+    const safeTurns =
+      turns.length > 0 ? turns : [{ speaker: 'A' as const, text: textToSpeak }];
+    const voiceB = request.voiceB || 'Puck';
+    return {
+      model,
+      input: [
+        {
+          type: 'user_input',
+          content: safeTurns.map((turn) => ({
+            type: 'text' as const,
+            text: turn.text,
+            annotations: [
+              {
+                type: 'speech_metadata' as const,
+                speaker: turn.speaker,
+                ...(style ? { style } : {}),
+              },
+            ],
+          })),
+        },
+      ],
+      generation_config: {
+        speech_config: [
+          { speaker: 'A', voice: request.voice, language: langCode },
+          { speaker: 'B', voice: voiceB, language: langCode },
+        ],
+      },
+      response_format: {
+        type: 'audio',
+        mime_type: 'audio/wav',
+      },
+    };
+  }
+
+  return {
+    model,
+    input: [
+      {
+        type: 'user_input',
+        content: [
+          {
+            type: 'text',
+            text: textToSpeak,
+            ...(style
+              ? {
+                  annotations: [
+                    {
+                      type: 'speech_metadata' as const,
+                      style,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        ],
+      },
+    ],
+    generation_config: {
+      speech_config: [{ voice: request.voice, language: langCode }],
+    },
+    response_format: {
+      type: 'audio',
+      mime_type: 'audio/wav',
+    },
+  };
+}
+
+/**
+ * Ensures audio bytes have a valid RIFF WAV header.
+ * If Gemini returns raw headerless PCM (`audio/l16`), wraps it as 24kHz 16-bit mono WAV.
+ */
+export function ensureWavBuffer(raw: Buffer, mimeType?: string): Buffer {
+  if (raw.length >= 12 && raw.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return raw;
+  }
+  const mime = (mimeType ?? '').toLowerCase();
+  if (mime.includes('l16') || mime.includes('pcm') || !mime.includes('mp3')) {
+    const sampleRate = 24000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+    const blockAlign = (numChannels * bitsPerSample) / 8;
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + raw.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20); // PCM
+    header.writeUInt16LE(numChannels, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(blockAlign, 32);
+    header.writeUInt16LE(bitsPerSample, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(raw.length, 40);
+    return Buffer.concat([header, raw]);
+  }
+  return raw;
 }

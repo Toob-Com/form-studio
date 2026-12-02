@@ -4,6 +4,9 @@ import type {
   AiGeneratePlanRequest,
   AiMusicAnalysis,
   AiSettings,
+  AiSuggestVoiceoverRequest,
+  AiSynthesizeSpeechRequest,
+  AiTranscribeAudioFileRequest,
   AiTranscribeRequest,
   AuthSessionStatus,
   AuthUser,
@@ -11,6 +14,7 @@ import type {
   ExportRequest,
   ExportResult,
   GeminiModelId,
+  GeneratedAudioResult,
   MediaAsset,
   PreviewSnapshotRequest,
   SavedProjectData,
@@ -215,6 +219,49 @@ export async function askAiCopilot(payload: {
       body: JSON.stringify(payload),
     });
     return res.answer;
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+}
+
+export async function synthesizeSpeech(
+  request: AiSynthesizeSpeechRequest
+): Promise<GeneratedAudioResult> {
+  if (window.ttmApi) return window.ttmApi.synthesizeSpeech(request);
+  if (hasWebApi()) {
+    return apiJson<GeneratedAudioResult>('/api/ai/synthesize-speech', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+}
+
+export async function suggestVoiceoverScript(
+  request: AiSuggestVoiceoverRequest
+): Promise<string> {
+  if (window.ttmApi) return window.ttmApi.suggestVoiceoverScript(request);
+  if (hasWebApi()) {
+    const res = await apiJson<{ script: string }>('/api/ai/suggest-voiceover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    return res.script;
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+}
+
+export async function transcribeAudioFile(
+  request: AiTranscribeAudioFileRequest
+): Promise<SubtitleCue[]> {
+  if (window.ttmApi) return window.ttmApi.transcribeAudioFile(request);
+  if (hasWebApi()) {
+    return apiJson<SubtitleCue[]>('/api/ai/transcribe-audio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
   }
   throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }

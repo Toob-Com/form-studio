@@ -29,6 +29,7 @@ import type {
   SubtitleCue,
   TimelineClip,
   TransitionType,
+  VoiceoverClip,
 } from '../../shared/types';
 import {
   createHistoryState,
@@ -104,6 +105,7 @@ export interface ProjectSnapshot {
   burnSubtitles: boolean;
   subtitleFontSize: number;
   overlays: ImageOverlay[];
+  voiceovers: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades: ProjectFadeOptions;
   intro: IntroOptions;
@@ -125,6 +127,7 @@ const INITIAL_SNAPSHOT: ProjectSnapshot = {
   burnSubtitles: true,
   subtitleFontSize: 24,
   overlays: [],
+  voiceovers: [],
   bgm: null,
   fades: { ...DEFAULT_FADE_OPTIONS },
   intro: createDefaultIntro('clinic-opening'),
@@ -180,7 +183,15 @@ function isEditableTextFocus(target: EventTarget | null): boolean {
   return false;
 }
 
-export type InspectorTabId = 'ai' | 'clip' | 'overlays' | 'subtitles' | 'music' | 'outro' | 'export';
+export type InspectorTabId =
+  | 'ai'
+  | 'clip'
+  | 'overlays'
+  | 'voiceover'
+  | 'music'
+  | 'subtitles'
+  | 'outro'
+  | 'export';
 
 interface ProjectContextValue {
   isElectron: boolean;
@@ -251,6 +262,11 @@ interface ProjectContextValue {
   subtitleFontSize: number;
   setSubtitleFontSize: (size: number) => void;
   overlays: ImageOverlay[];
+  voiceovers: VoiceoverClip[];
+  addVoiceoverClip: (clip: Omit<VoiceoverClip, 'id'> & { id?: string }) => void;
+  updateVoiceoverClip: (id: string, patch: Partial<VoiceoverClip>) => void;
+  removeVoiceoverClip: (id: string) => void;
+  muteAllClips: (muted: boolean) => void;
   bgm: BgmOptions | null;
   setBgm: React.Dispatch<React.SetStateAction<BgmOptions | null>>;
   musicAnalysis: AiMusicAnalysis | null;
@@ -1029,6 +1045,69 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [commit]
   );
 
+  const addVoiceoverClip = useCallback(
+    (clip: Omit<VoiceoverClip, 'id'> & { id?: string }) => {
+      const nextClip: VoiceoverClip = {
+        ...clip,
+        id: clip.id || makeId('vo'),
+        clipStartSec: Math.max(0, Number((clip.clipStartSec || 0).toFixed(2))),
+        volume: Math.max(0, Math.min(2, Number.isFinite(clip.volume) ? clip.volume : 1)),
+        fadeInSec: clip.fadeInSec ?? 0.05,
+        fadeOutSec: clip.fadeOutSec ?? 0.1,
+        enabled: clip.enabled ?? true,
+      };
+      commit((p) => ({
+        ...p,
+        voiceovers: [...p.voiceovers, nextClip].sort((a, b) => a.clipStartSec - b.clipStartSec),
+      }));
+      setGlobalNotice(`เพิ่มเสียงพากย์ "${nextClip.name}" ที่ ${nextClip.clipStartSec.toFixed(1)}s แล้ว`);
+    },
+    [commit]
+  );
+
+  const updateVoiceoverClip = useCallback(
+    (id: string, patch: Partial<VoiceoverClip>) => {
+      commit(
+        (p) => ({
+          ...p,
+          voiceovers: p.voiceovers.map((vo) => {
+            if (vo.id !== id) return vo;
+            const merged = { ...vo, ...patch };
+            merged.clipStartSec = Math.max(0, Number((merged.clipStartSec || 0).toFixed(2)));
+            merged.volume = Math.max(
+              0,
+              Math.min(2, Number.isFinite(merged.volume) ? Number(merged.volume.toFixed(2)) : 1)
+            );
+            return merged;
+          }),
+        }),
+        { mergeKey: `vo-edit-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const removeVoiceoverClip = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        voiceovers: p.voiceovers.filter((vo) => vo.id !== id),
+      }));
+    },
+    [commit]
+  );
+
+  const muteAllClips = useCallback(
+    (muted: boolean) => {
+      commit((p) => ({
+        ...p,
+        clips: p.clips.map((c) => (c.kind === 'video' ? { ...c, muted } : c)),
+      }));
+      setGlobalNotice(muted ? 'ปิดเสียงคลิปวิดีโอต้นฉบับทั้งหมด (V1) แล้ว' : 'เปิดเสียงคลิปวิดีโอต้นฉบับทั้งหมด (V1) แล้ว');
+    },
+    [commit]
+  );
+
   const pickBgmFile = useCallback(async () => {
     if (!window.ttmApi) return;
     const picked = await window.ttmApi.pickAudioFile();
@@ -1333,6 +1412,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       clips: present.clips,
       subtitles: present.subtitles,
       overlays: present.overlays,
+      voiceovers: present.voiceovers,
       bgm: present.bgm,
       fades: present.fades,
       intro: present.intro,
@@ -1362,6 +1442,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           clips: data.clips || [],
           subtitles: data.subtitles || [],
           overlays: data.overlays || [],
+          voiceovers: data.voiceovers || [],
           bgm: data.bgm || null,
           fades: data.fades ? { ...DEFAULT_FADE_OPTIONS, ...data.fades } : { ...DEFAULT_FADE_OPTIONS },
           intro: data.intro
@@ -1447,6 +1528,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       present.clips.length > 0 ||
       present.subtitles.length > 0 ||
       present.overlays.length > 0 ||
+      present.voiceovers.length > 0 ||
       present.bgm !== null;
     if (!hasContent) return;
 
@@ -1464,6 +1546,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         clips: present.clips,
         subtitles: present.subtitles,
         overlays: present.overlays,
+        voiceovers: present.voiceovers,
         bgm: present.bgm,
         fades: present.fades,
         intro: present.intro,
@@ -1604,6 +1687,11 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         subtitleFontSize: present.subtitleFontSize,
         setSubtitleFontSize,
         overlays: present.overlays,
+        voiceovers: present.voiceovers,
+        addVoiceoverClip,
+        updateVoiceoverClip,
+        removeVoiceoverClip,
+        muteAllClips,
         bgm: present.bgm,
         setBgm,
         musicAnalysis,

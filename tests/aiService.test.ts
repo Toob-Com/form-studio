@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { AiEditPlan, TimelineClip } from '../shared/types';
-import { normalizePlanToClips, parseRawAiEditPlan } from '../electron/aiService';
+import {
+  buildTtsInteractionPayload,
+  ensureWavBuffer,
+  normalizePlanToClips,
+  parseDialogueTurns,
+  parseRawAiEditPlan,
+  VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION,
+} from '../electron/aiService';
 
 describe('aiService plan normalization', () => {
   it('clamps AI clip trim bounds safely for both videos and still images', () => {
@@ -136,5 +143,81 @@ describe('aiService plan normalization', () => {
     expect(parsed.clipPlan[0].durationSec).toBe(3);
     expect(parsed.clipPlan[1].keep).toBe(false);
     expect(parsed.clipPlan[1].durationSec).toBe(0);
+  });
+
+  it('builds Gemini 3.8 TTS payloads for single-speaker and 2-speaker dialogue with speech_metadata and WAV header safety', () => {
+    // Dialogue parsing
+    const turns = parseDialogueTurns(
+      'A: สวัสดีค่ะ\nB: ยินดีต้อนรับครับ\nผู้พูด 1: ปวดบ่ามากเลยค่ะ\nผู้พูด 2: แวะมาผ่อนคลายนะครับ'
+    );
+    expect(turns).toEqual([
+      { speaker: 'A', text: 'สวัสดีค่ะ' },
+      { speaker: 'B', text: 'ยินดีต้อนรับครับ' },
+      { speaker: 'A', text: 'ปวดบ่ามากเลยค่ะ' },
+      { speaker: 'B', text: 'แวะมาผ่อนคลายนะครับ' },
+    ]);
+
+    // Single-speaker with pronunciation override
+    const singlePayload = buildTtsInteractionPayload(
+      {
+        script: 'ติดต่อ www.form-ttm.com',
+        speechText: 'ติดต่อ ฟอร์ม ขีด ที ที เอ็ม ดอท คอม',
+        speakerMode: 'single',
+        voice: 'Kore',
+        style: 'warm, calm',
+        language: 'th',
+        model: 'gemini-3.8-flash-tts',
+      },
+      'gemini-3.8-flash-tts'
+    );
+    expect(singlePayload.model).toBe('gemini-3.8-flash-tts');
+    expect(singlePayload.response_format).toEqual({ type: 'audio', mime_type: 'audio/wav' });
+    expect(singlePayload.generation_config?.speech_config).toEqual([
+      { voice: 'Kore', language: 'th-TH' },
+    ]);
+    const singleInput = singlePayload.input as Array<{
+      content: Array<{ text: string; annotations?: Array<{ type: string; style?: string }> }>;
+    }>;
+    expect(singleInput[0].content[0].text).toBe('ติดต่อ ฟอร์ม ขีด ที ที เอ็ม ดอท คอม');
+    expect(singleInput[0].content[0].annotations?.[0]).toEqual({
+      type: 'speech_metadata',
+      style: 'warm, calm',
+    });
+
+    // 2-speaker dialogue payload attaches speaker on every turn
+    const dialoguePayload = buildTtsInteractionPayload(
+      {
+        script: 'A: ประโยคแรก\nB: ประโยคสอง',
+        speakerMode: 'dialogue',
+        voice: 'Kore',
+        voiceB: 'Puck',
+        language: 'th',
+        model: 'gemini-3.8-flash-tts',
+      },
+      'gemini-3.8-flash-tts'
+    );
+    expect(dialoguePayload.generation_config?.speech_config).toEqual([
+      { speaker: 'A', voice: 'Kore', language: 'th-TH' },
+      { speaker: 'B', voice: 'Puck', language: 'th-TH' },
+    ]);
+    const dialogueInput = dialoguePayload.input as Array<{
+      content: Array<{ text: string; annotations?: Array<{ speaker?: string }> }>;
+    }>;
+    expect(dialogueInput[0].content).toHaveLength(2);
+    expect(dialogueInput[0].content[0].annotations?.[0]?.speaker).toBe('A');
+    expect(dialogueInput[0].content[1].annotations?.[0]?.speaker).toBe('B');
+
+    // Headerless PCM (audio/l16) gets wrapped into a valid 44-byte RIFF WAVE header
+    const rawPcm = Buffer.alloc(100, 1);
+    const wrapped = ensureWavBuffer(rawPcm, 'audio/l16');
+    expect(wrapped.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(wrapped.subarray(8, 12).toString('ascii')).toBe('WAVE');
+    expect(wrapped.length).toBe(144);
+
+    // Already-valid RIFF WAV stays untouched
+    expect(ensureWavBuffer(wrapped, 'audio/wav')).toBe(wrapped);
+
+    // Healthcare advertising guardrail present in script suggestion prompt
+    expect(VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION).toContain('รักษาหายขาด');
   });
 });

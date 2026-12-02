@@ -9,6 +9,9 @@ dotenv.config({ path: path.resolve(process.cwd(), '.env'), override: true });
 import type {
   AiAnalyzeMusicRequest,
   AiGeneratePlanRequest,
+  AiSuggestVoiceoverRequest,
+  AiSynthesizeSpeechRequest,
+  AiTranscribeAudioFileRequest,
   AiTranscribeRequest,
   ExportRequest,
   GeminiModelId,
@@ -16,6 +19,7 @@ import type {
   PreviewSnapshotRequest,
   SavedProjectData,
   TimelineClip,
+  VoiceoverClip,
 } from '../shared/types';
 import { AiService } from './aiService';
 import { SettingsStore } from './settingsStore';
@@ -269,6 +273,25 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
       aiService.askCopilot(payload.question, payload.clips, payload.model)
   );
 
+  ipcMain.handle('ai:synthesize-speech', async (_event, request: AiSynthesizeSpeechRequest) => {
+    const outDir = path.join(app.getPath('userData'), 'generated-audio');
+    const generated = await aiService.synthesizeSpeech(request, outDir);
+    registerAllowedPath(generated.path);
+    return {
+      ...generated,
+      mediaUrl: buildMediaUrl(generated.path),
+      cached: false,
+    };
+  });
+
+  ipcMain.handle('ai:suggest-voiceover', (_event, request: AiSuggestVoiceoverRequest) =>
+    aiService.suggestVoiceoverScript(request)
+  );
+
+  ipcMain.handle('ai:transcribe-audio', (_event, request: AiTranscribeAudioFileRequest) =>
+    aiService.transcribeAudioFile(request)
+  );
+
   ipcMain.handle('project:save', async (_event, data: SavedProjectData) => {
     const res = await dialog.showSaveDialog({
       title: 'บันทึกโปรเจกต์ FORM Studio',
@@ -382,12 +405,32 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
       }
     }
 
+    const validVoiceovers: VoiceoverClip[] = [];
+    for (const vo of data.voiceovers ?? []) {
+      if (!vo?.path) continue;
+      const resolved = path.resolve(vo.path);
+      try {
+        await fs.access(resolved);
+        registerAllowedPath(resolved);
+        const probedVo = await probeAudioFile(resolved);
+        validVoiceovers.push({
+          ...vo,
+          path: resolved,
+          mediaUrl: buildMediaUrl(resolved),
+          durationSec: probedVo.durationSec || vo.durationSec,
+        });
+      } catch {
+        missingFiles.push(vo.name || vo.path);
+      }
+    }
+
     return {
       data: {
         ...data,
         clips: validClips,
         bgm: resolvedBgm,
         overlays: validOverlays,
+        voiceovers: validVoiceovers,
         intro: resolvedIntro,
         outro: resolvedOutro,
       },

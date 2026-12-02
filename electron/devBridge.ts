@@ -8,6 +8,9 @@ import dotenv from 'dotenv';
 import type {
   AiAnalyzeMusicRequest,
   AiGeneratePlanRequest,
+  AiSuggestVoiceoverRequest,
+  AiSynthesizeSpeechRequest,
+  AiTranscribeAudioFileRequest,
   AiTranscribeRequest,
   ExportProgress,
   ExportRequest,
@@ -18,8 +21,15 @@ import type {
   PreviewSnapshotRequest,
   SavedProjectData,
   TimelineClip,
+  VoiceoverClip,
 } from '../shared/types';
 import { AiService } from './aiService';
+import {
+  AiQuotaError,
+  AiUsageGuard,
+  cleanupExpiredGeneratedAudio,
+  computeAudioCacheKey,
+} from './aiUsageGuard';
 import { AuthError, AuthService, buildAuthConfigFromEnv } from './authService';
 import { SettingsStore } from './settingsStore';
 import {
@@ -253,6 +263,14 @@ export function createDevApiMiddleware(
   const settingsStore = new SettingsStore(getDevUserDataDir(workDir, isProd));
   const aiService = new AiService(settingsStore);
   const authService = options.authService ?? new AuthService(buildAuthConfigFromEnv(isProd));
+  const usageGuard = new AiUsageGuard({ workDir });
+
+  // Periodically remove expired generated audio files (gen-*)
+  void cleanupExpiredGeneratedAudio(uploadDir);
+  const genAudioCleanupTimer = setInterval(() => {
+    void cleanupExpiredGeneratedAudio(uploadDir);
+  }, 6 * 60 * 60 * 1000);
+  genAudioCleanupTimer.unref?.();
 
   const uploadedMedia = new Map<string, string>();
   const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
@@ -402,6 +420,17 @@ export function createDevApiMiddleware(
     }
     return { ...bgm, path: assertServerAllowedPath(target, 'เพลงประกอบ') };
   };
+
+  const mapVoiceoversToServer = (voiceovers?: VoiceoverClip[]): VoiceoverClip[] =>
+    (voiceovers ?? []).map((vo) => {
+      let target = vo.path;
+      if (vo.mediaUrl?.startsWith('/api/media/stream/')) {
+        const mediaId = vo.mediaUrl.slice('/api/media/stream/'.length);
+        const mapped = resolveUploadedMediaPath(mediaId);
+        if (mapped) target = mapped;
+      }
+      return { ...vo, path: assertServerAllowedPath(target, 'เสียงพากย์') };
+    });
 
   const mapIntroToServer = (intro: ExportRequest['intro']): ExportRequest['intro'] => {
     if (!intro?.logoPath) return intro;
@@ -723,6 +752,85 @@ export function createDevApiMiddleware(
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai/synthesize-speech') {
+        const body = await readJsonBody<AiSynthesizeSpeechRequest>(req);
+        const user = authService.getUserFromRequest(req);
+        const userKey = user?.id || user?.email || req.socket.remoteAddress || 'local';
+        const cacheKey = computeAudioCacheKey('tts', {
+          model: body.model,
+          speakerMode: body.speakerMode,
+          voice: body.voice,
+          voiceB: body.voiceB ?? '',
+          style: (body.style ?? '').trim(),
+          language: body.language,
+          text: (body.speechText?.trim() || body.script || '').trim(),
+        });
+
+        const cached = await usageGuard.lookupCache(cacheKey);
+        if (cached) {
+          uploadedMedia.set(cached.fileId, cached.filePath);
+          const quota = await usageGuard.getQuotaStatus(userKey, 'tts');
+          sendJson(res, 200, {
+            id: cached.fileId,
+            path: cached.filePath,
+            name: cached.name,
+            mediaUrl: `/api/media/stream/${cached.fileId}`,
+            durationSec: cached.durationSec,
+            mimeType: cached.mimeType,
+            cached: true,
+            quotaRemaining: quota.remaining,
+            quotaLimit: quota.limit,
+          });
+          return;
+        }
+
+        const lease = await usageGuard.acquire(userKey, 'tts');
+        try {
+          const generated = await aiService.synthesizeSpeech(body, uploadDir);
+          uploadedMedia.set(generated.id, generated.path);
+          const remaining = await lease.commitUsage();
+          await usageGuard.saveCache({
+            cacheKey,
+            fileId: generated.id,
+            filePath: generated.path,
+            name: generated.name,
+            durationSec: generated.durationSec,
+            mimeType: generated.mimeType,
+            createdAt: Date.now(),
+          });
+          sendJson(res, 200, {
+            ...generated,
+            mediaUrl: `/api/media/stream/${generated.id}`,
+            cached: false,
+            quotaRemaining: remaining,
+            quotaLimit: lease.limit,
+          });
+        } finally {
+          lease.release();
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai/suggest-voiceover') {
+        const body = await readJsonBody<AiSuggestVoiceoverRequest>(req);
+        const script = await aiService.suggestVoiceoverScript({
+          ...body,
+          clips: mapClipPathsToServer(body.clips),
+        });
+        sendJson(res, 200, { script });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai/transcribe-audio') {
+        const body = await readJsonBody<AiTranscribeAudioFileRequest>(req);
+        const cues = await aiService.transcribeAudioFile({
+          ...body,
+          audioPath: assertServerAllowedPath(body.audioPath, 'เสียงพากย์'),
+        });
+        sendJson(res, 200, cues);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/project/resolve-load') {
         const body = await readJsonBody<{ data: SavedProjectData }>(req);
         const data = body.data;
@@ -870,12 +978,37 @@ export function createDevApiMiddleware(
           }
         }
 
+        const validVoiceovers: VoiceoverClip[] = [];
+        for (const vo of data.voiceovers ?? []) {
+          if (!vo?.path) continue;
+          const voPath = path.resolve(vo.path);
+          if (isProd && !isPathInsideDir(voPath, uploadDir)) {
+            missingFiles.push(vo.name || 'ไฟล์เสียงพากย์ภายนอก');
+            continue;
+          }
+          try {
+            await fsp.access(voPath);
+            const voId = crypto.randomUUID();
+            uploadedMedia.set(voId, voPath);
+            const probedVo = await probeAudioFile(voPath);
+            validVoiceovers.push({
+              ...vo,
+              path: voPath,
+              mediaUrl: `/api/media/stream/${voId}`,
+              durationSec: probedVo.durationSec || vo.durationSec,
+            });
+          } catch {
+            missingFiles.push(vo.name || vo.path);
+          }
+        }
+
         sendJson(res, 200, {
           data: {
             ...data,
             clips: validClips,
             bgm: resolvedBgm,
             overlays: validOverlays,
+            voiceovers: validVoiceovers,
             intro: resolvedIntro,
             outro: resolvedOutro,
           },
@@ -926,6 +1059,7 @@ export function createDevApiMiddleware(
           ...body,
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
+          voiceovers: mapVoiceoversToServer(body.voiceovers),
           bgm: mapBgmToServer(body.bgm),
           intro: mapIntroToServer(body.intro),
           outro: mapOutroToServer(body.outro),
@@ -1092,6 +1226,10 @@ export function createDevApiMiddleware(
     } catch (err) {
       if (err instanceof AuthError) {
         sendJson(res, err.statusCode, { error: err.message, code: err.code });
+        return;
+      }
+      if (err instanceof AiQuotaError) {
+        sendJson(res, err.statusCode, { error: err.message });
         return;
       }
       const status = err instanceof HttpError ? err.statusCode : 500;

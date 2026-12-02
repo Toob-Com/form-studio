@@ -5,11 +5,15 @@ import type {
   AiGeneratePlanRequest,
   AiMusicAnalysis,
   AiSettings,
+  AiSuggestVoiceoverRequest,
+  AiSynthesizeSpeechRequest,
+  AiTranscribeAudioFileRequest,
   AiTranscribeRequest,
   ExportProgress,
   ExportRequest,
   ExportResult,
   GeminiModelId,
+  GeneratedAudioResult,
   MediaAsset,
   PreviewSnapshotRequest,
   SavedProjectData,
@@ -54,6 +58,9 @@ export interface TtmDesktopApi {
     clips: TimelineClip[];
     model: GeminiModelId;
   }) => Promise<string>;
+  synthesizeSpeech: (request: AiSynthesizeSpeechRequest) => Promise<GeneratedAudioResult>;
+  suggestVoiceoverScript: (request: AiSuggestVoiceoverRequest) => Promise<string>;
+  transcribeAudioFile: (request: AiTranscribeAudioFileRequest) => Promise<SubtitleCue[]>;
   saveProjectFile: (data: SavedProjectData) => Promise<string | null>;
   loadProjectFile: () => Promise<{
     data: SavedProjectData;
@@ -107,6 +114,9 @@ const api: TtmDesktopApi = {
   transcribeSubtitles: (request) => ipcRenderer.invoke('ai:transcribe', request),
   analyzeMusicBeats: (request) => ipcRenderer.invoke('ai:analyze-music', request),
   askAiCopilot: (payload) => ipcRenderer.invoke('ai:ask', payload),
+  synthesizeSpeech: (request) => ipcRenderer.invoke('ai:synthesize-speech', request),
+  suggestVoiceoverScript: (request) => ipcRenderer.invoke('ai:suggest-voiceover', request),
+  transcribeAudioFile: (request) => ipcRenderer.invoke('ai:transcribe-audio', request),
   saveProjectFile: (data) => ipcRenderer.invoke('project:save', data),
   loadProjectFile: () => ipcRenderer.invoke('project:load'),
   resolveProjectData: (data) => ipcRenderer.invoke('project:resolve-data', data),

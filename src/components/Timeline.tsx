@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import type { ImageOverlay, SubtitleCue } from '../../shared/types';
+import type { ImageOverlay, SubtitleCue, VoiceoverClip } from '../../shared/types';
 import { TRANSITION_THAI } from '../../shared/labels';
 import { INTRO_PRESETS } from '../../shared/introUtils';
 import { OUTRO_PRESETS } from '../../shared/outroUtils';
@@ -54,6 +54,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     transitionDurationSec,
     totalDurationSec,
     overlays,
+    voiceovers,
+    updateVoiceoverClip,
     subtitles,
     aspect,
     resolution,
@@ -317,6 +319,31 @@ export const Timeline: React.FC<TimelineProps> = ({
     window.addEventListener('pointerup', onUp);
   };
 
+  // ===== Drag Reposition: VO Lane (Voiceover Clip Start) =====
+  const startVoiceoverDrag = (vo: VoiceoverClip, e: React.PointerEvent) => {
+    e.stopPropagation();
+    setIsPlaying(false);
+    setTrimmingId(vo.id);
+    const startX = e.clientX;
+    const origStart = vo.clipStartSec;
+    const maxStart = Math.max(0, bookendTiming.clipsDurationSec - 0.3);
+
+    const onMove = (ev: PointerEvent) => {
+      const deltaSec = (ev.clientX - startX) / pxPerSec;
+      const nextStart = Math.max(0, Math.min(maxStart, Number((origStart + deltaSec).toFixed(2))));
+      updateVoiceoverClip(vo.id, { clipStartSec: nextStart });
+    };
+
+    const onUp = () => {
+      setTrimmingId(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   // ===== Drag & Drop: V1 Lane (Reorder Clips + Drop Assets + Drop External Files) =====
   const computeDropInsertIndex = (clientX: number): number => {
     const x = getTimelineXFromClientX(clientX);
@@ -552,6 +579,13 @@ export const Timeline: React.FC<TimelineProps> = ({
           </button>
           <button
             type="button"
+            className="nle-tool-btn"
+            onClick={() => setActiveInspectorTab('voiceover')}
+          >
+            🎙️ {voiceovers.length > 0 ? `พากย์ (${voiceovers.length})` : '+ เสียงพากย์'}
+          </button>
+          <button
+            type="button"
             className={`nle-tool-btn ${intro.enabled || outro.enabled ? 'is-active-outro' : ''}`}
             title="ตั้งค่า Title เปิดคลิป / ปิดท้าย End Credit และ Fade-in/out"
             onClick={() => setActiveInspectorTab('outro')}
@@ -637,6 +671,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div className="nle-track-header">
               <span className="nle-track-tag tag-t1">T1</span>
               <span>ซับไตเติล</span>
+            </div>
+            <div className="nle-track-header">
+              <span className="nle-track-tag tag-vo">VO</span>
+              <span>เสียงพากย์</span>
             </div>
             <div className="nle-track-header">
               <span className="nle-track-tag tag-a1">A1</span>
@@ -1011,6 +1049,60 @@ export const Timeline: React.FC<TimelineProps> = ({
                           title="ลากปรับเวลาจบซับ"
                           onPointerDown={(e) => startSubtitleTrim(cue, 'right', e)}
                         />
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Track VO: AI Voiceover Clips (Clip-relative, draggable horizontally) */}
+              <div className="nle-lane lane-vo">
+                {voiceovers.length === 0 ? (
+                  <div className="nle-lane-empty">
+                    <button
+                      type="button"
+                      className="nle-tool-btn"
+                      onClick={() => setActiveInspectorTab('voiceover')}
+                    >
+                      🎙️ + สังเคราะห์เสียงพากย์ AI ลงแทร็ก VO
+                    </button>
+                  </div>
+                ) : (
+                  voiceovers.map((vo) => {
+                    const globalStart = toGlobalTime(vo.clipStartSec);
+                    const maxVisibleDur = Math.max(
+                      0.3,
+                      Math.min(vo.durationSec, Math.max(0.3, bookendTiming.clipsDurationSec - vo.clipStartSec))
+                    );
+                    const leftPx = globalStart * pxPerSec;
+                    const widthPx = Math.max(60, maxVisibleDur * pxPerSec - 2);
+                    return (
+                      <div
+                        key={vo.id}
+                        role="button"
+                        tabIndex={0}
+                        className={`nle-vo-block ${vo.enabled ? '' : 'is-muted'} ${trimmingId === vo.id ? 'is-trimming' : ''}`}
+                        style={{
+                          insetInlineStart: `${leftPx}px`,
+                          inlineSize: `${widthPx}px`,
+                        }}
+                        title={`🎙️ ${vo.name} (เริ่มที่คลิป ${vo.clipStartSec.toFixed(1)}s • ยาว ${vo.durationSec.toFixed(1)}s) — ลากซ้าย/ขวาเพื่อเลื่อนตำแหน่งเวลา`}
+                        onPointerDown={(e) => startVoiceoverDrag(vo, e)}
+                        onClick={() => {
+                          setIsPlaying(false);
+                          setPlayheadSec(Number((globalStart + 0.05).toFixed(2)));
+                          setActiveInspectorTab('voiceover');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setActiveInspectorTab('voiceover');
+                          }
+                        }}
+                      >
+                        <span className="nle-bgm-label">
+                          🎙️ {vo.name} • {vo.durationSec.toFixed(1)}s
+                        </span>
                       </div>
                     );
                   })

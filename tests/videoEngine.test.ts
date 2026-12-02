@@ -860,6 +860,112 @@ describe('videoEngine real FFmpeg integration', () => {
       expect(introSnap.width).toBe(720);
       expect(introSnap.height).toBe(1280);
       expect(introSnap.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
+
+      // Test Voiceover (clip-relative) + BGM Auto-Ducking on muted clip + Intro Card offset
+      const voWavPath = path.join(tmpDir, 'vo_sample.wav');
+      await execBin(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=500:duration=1.2',
+        '-ar',
+        '24000',
+        '-ac',
+        '1',
+        voWavPath,
+      ]);
+
+      const voBuilt = buildFfmpegArgs({
+        clips: [{ ...clips[1], durationSec: 4.0, hasAudio: false }], // silent still image
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        fps: 25,
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        intro: {
+          ...createDefaultIntro('clinic-opening'),
+          enabled: true,
+          mode: 'card',
+          durationSec: 2.5,
+          transitionOut: 'fade',
+          transitionDurationSec: 0.6,
+        },
+        voiceovers: [
+          {
+            id: 'vo-1',
+            path: voWavPath,
+            name: 'VO: test.wav',
+            mediaUrl: '',
+            durationSec: 1.2,
+            clipStartSec: 0.5, // clipsStartSec(1.9) + 0.5 = 2.4s -> adelay=2400|2400
+            volume: 1.0,
+            enabled: true,
+          },
+        ],
+        bgm: {
+          path: bgmPath,
+          name: 'bgm_tone.mp3',
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 0.5,
+          fadeOutSec: 1.0,
+        },
+        outputPath: path.join(tmpDir, 'vo_filter_check.mp4'),
+      }, null);
+      const filterGraph = voBuilt.args[voBuilt.args.indexOf('-filter_complex') + 1];
+      expect(filterGraph).toContain('adelay=2400|2400');
+      expect(filterGraph).toContain('sidechaincompress');
+
+      const voRenderOut = path.join(tmpDir, 'out_vo_bgm_duck.mp4');
+      const voRenderRes = await renderProjectVideo({
+        clips: [{ ...clips[1], durationSec: 2.2, hasAudio: false }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        fps: 25,
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        voiceovers: [
+          {
+            id: 'vo-1',
+            path: voWavPath,
+            name: 'VO: test.wav',
+            mediaUrl: '',
+            durationSec: 1.2,
+            clipStartSec: 0.3,
+            volume: 1.0,
+            enabled: true,
+          },
+        ],
+        bgm: {
+          path: bgmPath,
+          name: 'bgm_tone.mp3',
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 0.4,
+          fadeOutSec: 0.6,
+        },
+        outputPath: voRenderOut,
+      });
+      expect(voRenderRes.sizeBytes).toBeGreaterThan(1000);
+      const probedVoOut = await probeMediaFile(voRenderOut);
+      expect(probedVoOut.hasAudio).toBe(true);
+      expect(probedVoOut.durationSec).toBeGreaterThan(1.8);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }

@@ -84,6 +84,7 @@ export const PreviewPlayer: React.FC = () => {
     burnSubtitles,
     subtitleFontSize,
     overlays,
+    voiceovers,
     bgm,
     fades,
     intro,
@@ -116,6 +117,7 @@ export const PreviewPlayer: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const prevVideoRef = useRef<HTMLVideoElement>(null);
   const bgmAudioRef = useRef<HTMLAudioElement>(null);
+  const voAudioRef = useRef<HTMLAudioElement>(null);
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
     width: 191,
@@ -150,6 +152,20 @@ export const PreviewPlayer: React.FC = () => {
     bookendTiming.outroEnabled && clips.length > 0 && playheadSec >= bookendTiming.outroStartSec - 0.01;
   const inPureOutro =
     bookendTiming.outroEnabled && clips.length > 0 && playheadSec >= bookendTiming.clipsEndSec - 0.02;
+
+  const activeVoiceover = useMemo(() => {
+    if (inPureIntro || inPureOutro || clips.length === 0) return null;
+    for (let i = voiceovers.length - 1; i >= 0; i--) {
+      const vo = voiceovers[i];
+      if (!vo.enabled || !vo.mediaUrl) continue;
+      const start = Math.max(0, vo.clipStartSec);
+      const end = Math.min(bookendTiming.clipsDurationSec, start + Math.max(0.1, vo.durationSec));
+      if (clipLocalPlayheadSec >= start - 0.02 && clipLocalPlayheadSec <= end - 0.02) {
+        return vo;
+      }
+    }
+    return null;
+  }, [voiceovers, inPureIntro, inPureOutro, clips.length, clipLocalPlayheadSec, bookendTiming.clipsDurationSec]);
 
   const subMetrics = useMemo(
     () => getSubtitleMetrics(aspect, resolution, subtitleFontSize),
@@ -319,7 +335,7 @@ export const PreviewPlayer: React.FC = () => {
       }
     }
 
-    // Apply ducking preview approximation when active clip has unmuted audio + smooth fade-in/out
+    // Apply ducking preview approximation when active clip OR active voiceover speaks + smooth fade-in/out
     const clipSpeaks =
       !inPureIntro &&
       !inPureOutro &&
@@ -328,6 +344,7 @@ export const PreviewPlayer: React.FC = () => {
           pos.activeSegment.clip.hasAudio &&
           !pos.activeSegment.clip.muted
       );
+    const speechActive = clipSpeaks || Boolean(activeVoiceover);
     const baseVol = Math.max(0, Math.min(1, bgm.volume ?? 0.35));
     const fadeGain = computeAudioEnvelopeGain(
       playheadSec,
@@ -337,7 +354,7 @@ export const PreviewPlayer: React.FC = () => {
     );
     const effectiveVol = previewMuted
       ? 0
-      : (bgm.duckSpeech && clipSpeaks ? baseVol * 0.45 : baseVol) * fadeGain;
+      : (bgm.duckSpeech && speechActive ? baseVol * 0.45 : baseVol) * fadeGain;
     previewAudioMixer.setElementGain(audio, Math.max(0, Math.min(1, effectiveVol)));
 
     if (Math.abs(audio.currentTime - targetTime) > 0.3) {
@@ -362,10 +379,51 @@ export const PreviewPlayer: React.FC = () => {
     playheadSec,
     previewMuted,
     pos,
+    activeVoiceover,
     inPureIntro,
     inPureOutro,
     totalDurationSec,
   ]);
+
+  // Synchronize active Voiceover audio playback with clip-relative playhead
+  useEffect(() => {
+    const voEl = voAudioRef.current;
+    if (!voEl) return;
+
+    if (!activeVoiceover?.mediaUrl) {
+      previewAudioMixer.setElementGain(voEl, 0);
+      if (!voEl.paused) voEl.pause();
+      return;
+    }
+
+    const localSec = Math.max(0, clipLocalPlayheadSec - activeVoiceover.clipStartSec);
+    const voFade = computeAudioEnvelopeGain(
+      localSec,
+      Math.max(0.2, activeVoiceover.durationSec),
+      activeVoiceover.fadeInSec ?? 0.05,
+      activeVoiceover.fadeOutSec ?? 0.1
+    );
+    const voVol = previewMuted
+      ? 0
+      : Math.max(0, Math.min(2, (activeVoiceover.volume ?? 1) * voFade));
+    previewAudioMixer.setElementGain(voEl, voVol);
+
+    if (Math.abs(voEl.currentTime - localSec) > 0.25) {
+      try {
+        voEl.currentTime = localSec;
+      } catch {
+        // Ignore seek before metadata loads
+      }
+    }
+
+    if (isPlaying) {
+      if (voEl.paused) {
+        void voEl.play().catch(() => {});
+      }
+    } else if (!voEl.paused) {
+      voEl.pause();
+    }
+  }, [activeVoiceover, clipLocalPlayheadSec, isPlaying, previewMuted]);
 
   useEffect(() => {
     if (pos) {
@@ -617,6 +675,14 @@ export const PreviewPlayer: React.FC = () => {
           ref={bgmAudioRef}
           src={bgm.mediaUrl}
           loop={bgm.loop}
+          preload="auto"
+          aria-hidden="true"
+        />
+      )}
+      {activeVoiceover?.mediaUrl && (
+        <audio
+          ref={voAudioRef}
+          src={activeVoiceover.mediaUrl}
           preload="auto"
           aria-hidden="true"
         />

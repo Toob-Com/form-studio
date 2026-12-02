@@ -8,11 +8,13 @@ import { MusicPanel } from './MusicPanel';
 import { OutroPanel } from './OutroPanel';
 import { OverlayInspector } from './OverlayInspector';
 import { SubtitleEditor } from './SubtitleEditor';
+import { VoiceoverPanel } from './VoiceoverPanel';
 
 const TABS: Array<{ id: InspectorTabId; label: string }> = [
   { id: 'ai', label: 'AI ตัดต่อ' },
   { id: 'clip', label: 'คลิป/ความเร็ว' },
   { id: 'overlays', label: 'ภาพซ้อน' },
+  { id: 'voiceover', label: 'เสียงพากย์' },
   { id: 'music', label: 'เพลง' },
   { id: 'subtitles', label: 'ซับไตเติล' },
   { id: 'outro', label: 'เปิด/ปิดท้าย' },
@@ -32,6 +34,7 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
     activeInspectorTab,
     setActiveInspectorTab,
     overlays,
+    voiceovers,
     bgm,
     intro,
     outro,
@@ -131,6 +134,11 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
                     {overlays.length}
                   </span>
                 )}
+                {tab.id === 'voiceover' && voiceovers.length > 0 && (
+                  <span className="nle-tab-count-badge" title={`เสียงพากย์ ${voiceovers.length} ท่อน`}>
+                    {voiceovers.length}
+                  </span>
+                )}
                 {tab.id === 'music' && bgm && (
                   <span className="nle-tab-music-dot" aria-label="มีเพลงประกอบ" />
                 )}
@@ -187,6 +195,16 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
         >
           <div className="nle-inspector-body">
             <OverlayInspector />
+          </div>
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby="inspector-tab-voiceover"
+          hidden={activeInspectorTab !== 'voiceover'}
+        >
+          <div className="nle-inspector-body">
+            <VoiceoverPanel />
           </div>
         </div>
 

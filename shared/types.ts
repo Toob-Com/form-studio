@@ -60,6 +60,42 @@ export interface SubtitleCue {
   text: string;
 }
 
+export type TtsModelId = 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
+
+export type TtsVoiceName =
+  | 'Kore'
+  | 'Aoede'
+  | 'Zephyr'
+  | 'Leda'
+  | 'Achernar'
+  | 'Charon'
+  | 'Puck'
+  | 'Orus'
+  | 'Fenrir';
+
+export type VoiceoverSpeakerMode = 'single' | 'dialogue';
+
+export interface VoiceoverClip {
+  id: string;
+  path: string;
+  name: string;
+  mediaUrl: string;
+  durationSec: number;
+  clipStartSec: number; // clip-relative start time (0 = first frame of clip #1, excluding Intro/Outro)
+  volume: number; // 0.0 - 2.0 (default 1.0)
+  fadeInSec?: number; // 0 - 2s (default 0.05s)
+  fadeOutSec?: number; // 0 - 2s (default 0.1s)
+  enabled: boolean;
+  script?: string;
+  speechText?: string; // optional pronunciation override (e.g. URLs / LINE IDs)
+  voice?: TtsVoiceName;
+  voiceB?: TtsVoiceName;
+  speakerMode?: VoiceoverSpeakerMode;
+  style?: string;
+  language?: 'th' | 'en';
+  model?: TtsModelId;
+}
+
 export interface BgmOptions {
   path: string;
   name: string;
@@ -181,6 +217,7 @@ export interface ExportRequest {
   burnSubtitles: boolean;
   subtitleFontSize: number;
   overlays?: ImageOverlay[];
+  voiceovers?: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;
   intro?: IntroOptions | null;
@@ -303,6 +340,45 @@ export interface AiAnalyzeMusicRequest {
   language: 'th' | 'en';
 }
 
+export interface AiSynthesizeSpeechRequest {
+  script: string;
+  speechText?: string;
+  speakerMode: VoiceoverSpeakerMode;
+  voice: TtsVoiceName;
+  voiceB?: TtsVoiceName;
+  style?: string;
+  language: 'th' | 'en';
+  model: TtsModelId;
+}
+
+export interface AiSuggestVoiceoverRequest {
+  clips: TimelineClip[];
+  subtitles: SubtitleCue[];
+  videoDurationSec: number;
+  goal?: string;
+  speakerMode: VoiceoverSpeakerMode;
+  language: 'th' | 'en';
+  model: GeminiModelId;
+}
+
+export interface AiTranscribeAudioFileRequest {
+  audioPath: string;
+  language: 'th' | 'en';
+  offsetSec?: number;
+}
+
+export interface GeneratedAudioResult {
+  id: string;
+  path: string;
+  name: string;
+  mediaUrl: string;
+  durationSec: number;
+  mimeType: string;
+  cached?: boolean;
+  quotaRemaining?: number;
+  quotaLimit?: number;
+}
+
 export interface AiSettings {
   hasApiKey: boolean;
   maskedApiKey: string;
@@ -341,6 +417,7 @@ export interface SavedProjectData {
   clips: TimelineClip[];
   subtitles: SubtitleCue[];
   overlays?: ImageOverlay[];
+  voiceovers?: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;
   intro?: IntroOptions | null;
