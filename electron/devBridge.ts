@@ -164,9 +164,29 @@ function getContentTypeForExt(filePath: string): string {
     '.mp3': 'audio/mpeg',
     '.wav': 'audio/wav',
     '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
     '.ogg': 'audio/ogg',
+    '.oga': 'audio/ogg',
+    '.opus': 'audio/opus',
+    '.flac': 'audio/flac',
+    '.aif': 'audio/aiff',
+    '.aiff': 'audio/aiff',
+    '.caf': 'audio/x-caf',
   };
   return map[ext] ?? 'application/octet-stream';
+}
+
+function inferAudioExtFromContentType(contentType?: string): string {
+  const mime = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (mime === 'audio/mp4' || mime === 'audio/x-m4a' || mime === 'audio/m4a') return '.m4a';
+  if (mime === 'audio/wav' || mime === 'audio/x-wav' || mime === 'audio/wave') return '.wav';
+  if (mime === 'audio/aac' || mime === 'audio/x-aac') return '.aac';
+  if (mime === 'audio/ogg' || mime === 'application/ogg') return '.ogg';
+  if (mime === 'audio/opus') return '.opus';
+  if (mime === 'audio/flac' || mime === 'audio/x-flac') return '.flac';
+  if (mime === 'audio/aiff' || mime === 'audio/x-aiff') return '.aiff';
+  if (mime === 'audio/x-caf') return '.caf';
+  return '.mp3';
 }
 
 async function streamFileWithRanges(
@@ -586,14 +606,24 @@ export function createDevApiMiddleware(
           typeof rawNameHeader === 'string'
             ? decodeURIComponent(rawNameHeader)
             : `audio-${Date.now()}.mp3`;
-        const safeExt = path.extname(originalName).replace(/[^.\w]/g, '') || '.mp3';
+        const rawExt = path.extname(originalName).replace(/[^.\w]/g, '').toLowerCase();
+        const safeExt = rawExt || inferAudioExtFromContentType(req.headers['content-type']);
         const uploadId = crypto.randomUUID();
         const savedPath = path.join(uploadDir, `${uploadId}${safeExt}`);
 
         await saveStreamWithLimit(req, savedPath, maxUploadBytes);
 
-        uploadedMedia.set(uploadId, savedPath);
         const probed = await probeAudioFile(savedPath);
+        if (!probed.hasAudioStream) {
+          await fsp.unlink(savedPath).catch(() => {});
+          sendJson(res, 400, {
+            error:
+              'ไฟล์ที่เลือกไม่ใช่ไฟล์เสียงที่รองรับ กรุณาเลือกไฟล์ MP3, M4A, WAV, AAC, OGG หรือ FLAC',
+          });
+          return;
+        }
+
+        uploadedMedia.set(uploadId, savedPath);
         sendJson(res, 200, {
           path: savedPath,
           name: path.basename(originalName),

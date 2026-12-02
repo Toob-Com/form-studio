@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { AiMusicSegment, GeminiModelId } from '../../shared/types';
 import { useProject } from '../context/ProjectContext';
 import * as backend from '../services/backendClient';
+import { getAudioInputAccept } from '../utils/audioFilePicker';
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -44,6 +45,7 @@ export const MusicPanel: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const auditionAudioRef = useRef<HTMLAudioElement>(null);
+  const audioAccept = getAudioInputAccept();
 
   useEffect(() => {
     // Stop audition when BGM changes or unmounts
@@ -54,14 +56,12 @@ export const MusicPanel: React.FC = () => {
     setAuditioning(false);
   }, [bgm?.path]);
 
-  const handlePickBgm = async () => {
+  const handlePickBgm = () => {
     setError('');
     if (isElectron) {
-      try {
-        await pickBgmFile();
-      } catch (err) {
+      void pickBgmFile().catch((err) => {
         setError((err as Error).message);
-      }
+      });
     } else {
       fileInputRef.current?.click();
     }
@@ -167,20 +167,26 @@ export const MusicPanel: React.FC = () => {
           type="button"
           className="btn-primary btn-sm"
           disabled={!hasBackend}
-          onClick={() => void handlePickBgm()}
+          onClick={handlePickBgm}
         >
           {bgm ? 'เปลี่ยนเพลง' : '+ เลือกไฟล์เพลง'}
         </button>
         <input
           ref={fileInputRef}
           type="file"
-          accept="audio/*"
-          hidden
+          accept={audioAccept}
+          className="file-input-hidden"
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={(e) => void handleBrowserFile(e)}
         />
       </div>
 
-      {error && <div className="error-box">{error}</div>}
+      {error && (
+        <div className="error-box" role="alert">
+          {error}
+        </div>
+      )}
 
       {!bgm ? (
         <div className="empty-state">

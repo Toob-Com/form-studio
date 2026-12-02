@@ -549,4 +549,91 @@ describe('multi-worker Plesk Passenger persistence (upload + export status + dow
       await fs.rm(sharedWorkDir, { recursive: true, force: true }).catch(() => {});
     }
   }, 30000);
+
+  it('accepts .m4a and .mp3 uploads on /api/media/upload-audio, streams correct audio Content-Type, and rejects non-audio files with 400', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'form-studio-audio-upload-'));
+    const projectRoot = path.resolve(__dirname, '..');
+    const server = createWebAppServer(projectRoot, {
+      authService: new AuthService({ authRequired: false }),
+      workDir,
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const { ffmpegPath } = getBinaryPaths();
+      const m4aPath = path.join(workDir, 'tone.m4a');
+      const mp3Path = path.join(workDir, 'tone.mp3');
+
+      const genM4a = spawnSync(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=1',
+        '-c:a',
+        'aac',
+        m4aPath,
+      ]);
+      expect(genM4a.status).toBe(0);
+
+      const genMp3 = spawnSync(ffmpegPath, [
+        '-hide_banner',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=520:duration=1',
+        '-c:a',
+        'libmp3lame',
+        mp3Path,
+      ]);
+      expect(genMp3.status).toBe(0);
+
+      // Upload .m4a (uppercase extension like iPadOS Files / Voice Memos)
+      const m4aRes = await fetch(`${url}/api/media/upload-audio`, {
+        method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent('Clinic_BGM.M4A') },
+        body: await fs.readFile(m4aPath),
+      });
+      expect(m4aRes.status).toBe(200);
+      const m4aBody = (await m4aRes.json()) as {
+        mediaUrl: string;
+        durationSec: number;
+        name: string;
+      };
+      expect(m4aBody.name).toBe('Clinic_BGM.M4A');
+      expect(m4aBody.durationSec).toBeGreaterThan(0.5);
+
+      const m4aStream = await fetch(`${url}${m4aBody.mediaUrl}`);
+      expect(m4aStream.status).toBe(200);
+      expect(m4aStream.headers.get('content-type')).toBe('audio/mp4');
+
+      // Upload .mp3
+      const mp3Res = await fetch(`${url}/api/media/upload-audio`, {
+        method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent('Spa_Music.mp3') },
+        body: await fs.readFile(mp3Path),
+      });
+      expect(mp3Res.status).toBe(200);
+      const mp3Body = (await mp3Res.json()) as { mediaUrl: string; durationSec: number };
+      expect(mp3Body.durationSec).toBeGreaterThan(0.5);
+
+      const mp3Stream = await fetch(`${url}${mp3Body.mediaUrl}`);
+      expect(mp3Stream.status).toBe(200);
+      expect(mp3Stream.headers.get('content-type')).toBe('audio/mpeg');
+
+      // Reject non-audio payload (e.g. accidental text/document selection on iPadOS)
+      const badRes = await fetch(`${url}/api/media/upload-audio`, {
+        method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent('notes.txt') },
+        body: 'this is not audio data',
+      });
+      expect(badRes.status).toBe(400);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 30000);
 });

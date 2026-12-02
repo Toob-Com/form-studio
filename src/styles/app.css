@@ -2524,7 +2524,8 @@
 }
 
 @layer utilities {
-  .visually-hidden:where(:not(:focus-within, :active)) {
+  .visually-hidden:where(:not(:focus-within, :active)),
+  .file-input-hidden {
     position: absolute !important;
     clip-path: inset(50%) !important;
     overflow: hidden !important;

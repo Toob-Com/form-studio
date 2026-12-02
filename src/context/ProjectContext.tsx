@@ -51,6 +51,10 @@ import {
   type OutroTiming,
 } from '../../shared/timelineUtils';
 import * as backend from '../services/backendClient';
+import {
+  isSupportedAudioFile,
+  UNSUPPORTED_AUDIO_FILE_MESSAGE,
+} from '../utils/audioFilePicker';
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1022,6 +1026,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const setBgmFromBrowserFile = useCallback(
     async (file: File) => {
+      if (!isSupportedAudioFile(file)) {
+        throw new Error(UNSUPPORTED_AUDIO_FILE_MESSAGE);
+      }
       const uploaded = await backend.uploadBrowserAudioFile(file);
       setMusicAnalysis(null);
       commit((p) => ({

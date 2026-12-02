@@ -208,7 +208,13 @@ export async function probeMediaFile(filePath: string): Promise<MediaAsset> {
 
 export async function probeAudioFile(
   filePath: string
-): Promise<{ path: string; name: string; durationSec: number; mediaUrl: string }> {
+): Promise<{
+  path: string;
+  name: string;
+  durationSec: number;
+  mediaUrl: string;
+  hasAudioStream: boolean;
+}> {
   const resolved = path.resolve(filePath);
   await fs.stat(resolved);
   const { ffprobePath } = getBinaryPaths();
@@ -224,6 +230,7 @@ export async function probeAudioFile(
   ]);
 
   let durationSec = 0;
+  let hasAudioStream = false;
   if (code === 0 && stdout) {
     try {
       const parsed = JSON.parse(stdout) as {
@@ -231,6 +238,7 @@ export async function probeAudioFile(
         streams?: Array<Record<string, unknown>>;
       };
       const audioStream = (parsed.streams ?? []).find((s) => s.codec_type === 'audio');
+      hasAudioStream = Boolean(audioStream);
       const rawDur =
         parsed.format?.duration ??
         (typeof audioStream?.duration === 'string' ? audioStream.duration : undefined);
@@ -248,6 +256,7 @@ export async function probeAudioFile(
     name: path.basename(resolved),
     durationSec,
     mediaUrl: buildMediaUrl(resolved),
+    hasAudioStream,
   };
 }
 

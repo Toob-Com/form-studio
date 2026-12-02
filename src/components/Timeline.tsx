@@ -9,6 +9,7 @@ import {
   type TimelineSegment,
 } from '../../shared/timelineUtils';
 import { useProject } from '../context/ProjectContext';
+import { getAudioInputAccept, isSupportedAudioFile } from '../utils/audioFilePicker';
 
 function formatRulerSec(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -17,10 +18,7 @@ function formatRulerSec(sec: number): string {
 }
 
 function isAudioFile(file: File): boolean {
-  return (
-    file.type.startsWith('audio/') ||
-    /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name)
-  );
+  return isSupportedAudioFile(file);
 }
 
 function isImageFile(file: File): boolean {
@@ -1010,11 +1008,17 @@ export const Timeline: React.FC<TimelineProps> = ({
                     <input
                       ref={bgmInputRef}
                       type="file"
-                      accept="audio/*"
-                      hidden
+                      accept={getAudioInputAccept()}
+                      className="file-input-hidden"
+                      tabIndex={-1}
+                      aria-hidden="true"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) void setBgmFromBrowserFile(f);
+                        if (f) {
+                          void setBgmFromBrowserFile(f).catch((err) => {
+                            setGlobalNotice(`เพิ่มเพลงไม่สำเร็จ: ${(err as Error).message}`);
+                          });
+                        }
                         e.target.value = '';
                       }}
                     />

@@ -12,6 +12,7 @@ import { PLATFORM_PRESETS } from '../../shared/labels';
 import { analyzeSubtitleCue, getTargetDimensions } from '../../shared/subtitleUtils';
 import { useProject } from '../context/ProjectContext';
 import * as backend from '../services/backendClient';
+import { getAudioInputAccept } from '../utils/audioFilePicker';
 
 const ASPECT_OPTIONS: Array<{ value: AspectPreset; title: string; desc: string }> = [
   { value: '9:16', title: '9:16 แนวตั้ง', desc: 'TikTok / Reels / Shorts' },
@@ -79,10 +80,14 @@ export const ExportPanel: React.FC = () => {
 
   const cancelRef = useRef<(() => void) | null>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const audioAccept = getAudioInputAccept();
 
-  const handlePickBgm = async () => {
+  const handlePickBgm = () => {
+    setError('');
     if (isElectron) {
-      await pickBgmFile();
+      void pickBgmFile().catch((err) => {
+        setError((err as Error).message);
+      });
     } else {
       audioInputRef.current?.click();
     }
@@ -91,6 +96,7 @@ export const ExportPanel: React.FC = () => {
   const handleBrowserAudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setError('');
     try {
       await setBgmFromBrowserFile(file);
     } catch (err) {
@@ -309,14 +315,16 @@ export const ExportPanel: React.FC = () => {
       <div className="field-group">
         <span className="field-label">{t('bgmLabel')}</span>
         <div className="inline-row">
-          <button type="button" onClick={() => void handlePickBgm()} disabled={!hasBackend}>
+          <button type="button" onClick={handlePickBgm} disabled={!hasBackend}>
             {t('pickBgm')}
           </button>
           <input
             ref={audioInputRef}
             type="file"
-            accept="audio/*"
-            hidden
+            accept={audioAccept}
+            className="file-input-hidden"
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => void handleBrowserAudio(e)}
           />
           {bgm && (
@@ -454,7 +462,11 @@ export const ExportPanel: React.FC = () => {
         </div>
       )}
 
-      {error && <div className="error-box">{error}</div>}
+      {error && (
+        <div className="error-box" role="alert">
+          {error}
+        </div>
+      )}
 
       {result && (
         <div className="success-box">
