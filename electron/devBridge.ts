@@ -403,6 +403,17 @@ export function createDevApiMiddleware(
     return { ...bgm, path: assertServerAllowedPath(target, 'เพลงประกอบ') };
   };
 
+  const mapIntroToServer = (intro: ExportRequest['intro']): ExportRequest['intro'] => {
+    if (!intro?.logoPath) return intro;
+    let target = intro.logoPath;
+    if (intro.logoMediaUrl?.startsWith('/api/media/stream/')) {
+      const mediaId = intro.logoMediaUrl.slice('/api/media/stream/'.length);
+      const mapped = resolveUploadedMediaPath(mediaId);
+      if (mapped) target = mapped;
+    }
+    return { ...intro, logoPath: assertServerAllowedPath(target, 'โลโก้เปิดคลิป') };
+  };
+
   const mapOutroToServer = (outro: ExportRequest['outro']): ExportRequest['outro'] => {
     if (!outro?.logoPath) return outro;
     let target = outro.logoPath;
@@ -793,6 +804,39 @@ export function createDevApiMiddleware(
           }
         }
 
+        let resolvedIntro = data.intro ?? null;
+        if (resolvedIntro?.logoPath) {
+          const logoPath = path.resolve(resolvedIntro.logoPath);
+          if (isProd && !isPathInsideDir(logoPath, uploadDir)) {
+            missingFiles.push(resolvedIntro.logoName || 'ไฟล์โลโก้เปิดคลิปภายนอก');
+            resolvedIntro = {
+              ...resolvedIntro,
+              logoPath: undefined,
+              logoName: undefined,
+              logoMediaUrl: undefined,
+            };
+          } else {
+            try {
+              await fsp.access(logoPath);
+              const logoId = crypto.randomUUID();
+              uploadedMedia.set(logoId, logoPath);
+              resolvedIntro = {
+                ...resolvedIntro,
+                logoPath,
+                logoMediaUrl: `/api/media/stream/${logoId}`,
+              };
+            } catch {
+              missingFiles.push(resolvedIntro.logoName || resolvedIntro.logoPath || 'โลโก้เปิดคลิป');
+              resolvedIntro = {
+                ...resolvedIntro,
+                logoPath: undefined,
+                logoName: undefined,
+                logoMediaUrl: undefined,
+              };
+            }
+          }
+        }
+
         let resolvedOutro = data.outro ?? null;
         if (resolvedOutro?.logoPath) {
           const logoPath = path.resolve(resolvedOutro.logoPath);
@@ -832,6 +876,7 @@ export function createDevApiMiddleware(
             clips: validClips,
             bgm: resolvedBgm,
             overlays: validOverlays,
+            intro: resolvedIntro,
             outro: resolvedOutro,
           },
           assets,
@@ -846,6 +891,7 @@ export function createDevApiMiddleware(
           ...body,
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
+          intro: mapIntroToServer(body.intro),
           outro: mapOutroToServer(body.outro),
         });
         sendJson(res, 200, snap);
@@ -881,6 +927,7 @@ export function createDevApiMiddleware(
           clips: mapClipPathsToServer(body.clips),
           overlays: mapOverlayPathsToServer(body.overlays),
           bgm: mapBgmToServer(body.bgm),
+          intro: mapIntroToServer(body.intro),
           outro: mapOutroToServer(body.outro),
           outputPath: outPath,
         };

@@ -338,6 +338,28 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
       }
     }
 
+    let resolvedIntro = data.intro ?? null;
+    if (resolvedIntro?.logoPath) {
+      const logoResolved = path.resolve(resolvedIntro.logoPath);
+      try {
+        await fs.access(logoResolved);
+        registerAllowedPath(logoResolved);
+        resolvedIntro = {
+          ...resolvedIntro,
+          logoPath: logoResolved,
+          logoMediaUrl: buildMediaUrl(logoResolved),
+        };
+      } catch {
+        missingFiles.push(resolvedIntro.logoName || resolvedIntro.logoPath || 'โลโก้เปิดคลิป');
+        resolvedIntro = {
+          ...resolvedIntro,
+          logoPath: undefined,
+          logoName: undefined,
+          logoMediaUrl: undefined,
+        };
+      }
+    }
+
     let resolvedOutro = data.outro ?? null;
     if (resolvedOutro?.logoPath) {
       const logoResolved = path.resolve(resolvedOutro.logoPath);
@@ -366,6 +388,7 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
         clips: validClips,
         bgm: resolvedBgm,
         overlays: validOverlays,
+        intro: resolvedIntro,
         outro: resolvedOutro,
       },
       assets,

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExportRequest, ImageOverlay, TimelineClip } from '../shared/types';
+import { createDefaultIntro } from '../shared/introUtils';
 import { createDefaultOutro } from '../shared/outroUtils';
 import {
   buildAtempoChain,
@@ -792,6 +793,73 @@ describe('videoEngine real FFmpeg integration', () => {
       expect(outroSnap.width).toBe(720);
       expect(outroSnap.height).toBe(1280);
       expect(outroSnap.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
+
+      // Test Intro Card (blur-first-frame + xfade) + Clip + BGM + Outro real FFmpeg render + Intro snapshot
+      const blurIntro = {
+        ...createDefaultIntro('cinematic-blur'),
+        enabled: true,
+        mode: 'card' as const,
+        backgroundStyle: 'blur-first-frame' as const,
+        durationSec: 2.0,
+        transitionOut: 'fade' as const,
+        transitionDurationSec: 0.4,
+        kicker: 'FORM MASSAGE',
+        headline: 'เปิดคลิปอย่างนุ่มนวล',
+        subtitle: 'ทดสอบระบบ Title เปิดคลิป',
+      };
+      const introOut = path.join(tmpDir, 'out_intro_outro.mp4');
+      const introResult = await renderProjectVideo({
+        clips: [{ ...clips[0], durationSec: 1.8 }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        fps: 25,
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: {
+          path: bgmPath,
+          name: 'bgm_tone.mp3',
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 0.6,
+          fadeOutSec: 1.0,
+        },
+        intro: blurIntro,
+        outro: clinicOutro,
+        outputPath: introOut,
+      });
+
+      // 2.0s intro - 0.4s xfade + 1.8s clip - 0.4s xfade + 2.5s outro = 5.5s
+      expect(introResult.durationSec).toBeCloseTo(5.5, 1);
+      const probedIntroOut = await probeMediaFile(introOut);
+      expect(probedIntroOut.width).toBe(720);
+      expect(probedIntroOut.height).toBe(1280);
+      expect(probedIntroOut.hasAudio).toBe(true);
+      expect(probedIntroOut.durationSec).toBeGreaterThan(5.0);
+      expect(probedIntroOut.durationSec).toBeLessThan(6.0);
+
+      const introSnap = await renderPreviewSnapshot({
+        clips: [{ ...clips[0], durationSec: 1.8 }],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'pad-blur',
+        transition: 'cut',
+        transitionDurationSec: 0.4,
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        intro: blurIntro,
+        timeSec: 0.6,
+      });
+      expect(introSnap.width).toBe(720);
+      expect(introSnap.height).toBe(1280);
+      expect(introSnap.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }

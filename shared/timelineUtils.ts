@@ -1,4 +1,124 @@
-import type { OutroOptions, TimelineClip, TransitionType } from './types';
+import type { IntroMode, IntroOptions, OutroOptions, TimelineClip, TransitionType } from './types';
+
+export interface BookendTiming {
+  introEnabled: boolean;
+  introMode: IntroMode;
+  introDurationSec: number;
+  introTransitionSec: number;
+  clipsStartSec: number;
+  clipsDurationSec: number;
+  clipsEndSec: number;
+  outroEnabled: boolean;
+  outroStartSec: number;
+  outroEndSec: number;
+  outroDurationSec: number;
+  outroTransitionSec: number;
+  finalTotalDurationSec: number;
+}
+
+export function computeBookendTiming(
+  clipsDurationSec: number,
+  intro: IntroOptions | null | undefined,
+  outro: OutroOptions | null | undefined
+): BookendTiming {
+  const safeClips = Math.max(0, Number(clipsDurationSec.toFixed(3)));
+  if (safeClips <= 0) {
+    return {
+      introEnabled: false,
+      introMode: intro?.mode ?? 'card',
+      introDurationSec: 0,
+      introTransitionSec: 0,
+      clipsStartSec: 0,
+      clipsDurationSec: 0,
+      clipsEndSec: 0,
+      outroEnabled: false,
+      outroStartSec: 0,
+      outroEndSec: 0,
+      outroDurationSec: 0,
+      outroTransitionSec: 0,
+      finalTotalDurationSec: 0,
+    };
+  }
+
+  let introEnabled = false;
+  const introMode: IntroMode = intro?.mode === 'overlay' ? 'overlay' : 'card';
+  let introDurationSec = 0;
+  let introTransitionSec = 0;
+  let clipsStartSec = 0;
+
+  if (intro?.enabled) {
+    introEnabled = true;
+    const rawIntroDur = Math.max(1.5, Math.min(8, Number(intro.durationSec) || 2.5));
+    if (introMode === 'overlay') {
+      introDurationSec = Number(Math.min(rawIntroDur, safeClips).toFixed(3));
+      introTransitionSec = 0;
+      clipsStartSec = 0;
+    } else {
+      introDurationSec = Number(rawIntroDur.toFixed(3));
+      const maxSafeIntroTrans = Math.min(1.5, safeClips * 0.4, introDurationSec * 0.4);
+      introTransitionSec =
+        intro.transitionOut === 'cut'
+          ? 0
+          : Number(
+              Math.max(0, Math.min(maxSafeIntroTrans, Number(intro.transitionDurationSec) || 0)).toFixed(3)
+            );
+      clipsStartSec = Number(Math.max(0, introDurationSec - introTransitionSec).toFixed(3));
+    }
+  }
+
+  const clipsEndSec = Number((clipsStartSec + safeClips).toFixed(3));
+
+  let outroEnabled = false;
+  let outroDurationSec = 0;
+  let outroTransitionSec = 0;
+  let outroStartSec = clipsEndSec;
+  let outroEndSec = clipsEndSec;
+
+  if (outro?.enabled) {
+    outroEnabled = true;
+    outroDurationSec = Number(Math.max(1.5, Math.min(12, Number(outro.durationSec) || 3.5)).toFixed(3));
+    const maxSafeOutroTrans = Math.min(1.5, safeClips * 0.4, outroDurationSec * 0.4);
+    outroTransitionSec =
+      outro.transitionIn === 'cut'
+        ? 0
+        : Number(
+            Math.max(0, Math.min(maxSafeOutroTrans, Number(outro.transitionDurationSec) || 0)).toFixed(3)
+          );
+    outroStartSec = Number(Math.max(clipsStartSec, clipsEndSec - outroTransitionSec).toFixed(3));
+    outroEndSec = Number((outroStartSec + outroDurationSec).toFixed(3));
+  }
+
+  return {
+    introEnabled,
+    introMode,
+    introDurationSec,
+    introTransitionSec,
+    clipsStartSec,
+    clipsDurationSec: safeClips,
+    clipsEndSec,
+    outroEnabled,
+    outroStartSec,
+    outroEndSec,
+    outroDurationSec,
+    outroTransitionSec,
+    finalTotalDurationSec: outroEndSec,
+  };
+}
+
+export function toClipTime(globalSec: number, timing: Pick<BookendTiming, 'clipsStartSec'>): number {
+  return Number((globalSec - timing.clipsStartSec).toFixed(3));
+}
+
+export function toGlobalTime(clipSec: number, timing: Pick<BookendTiming, 'clipsStartSec'>): number {
+  return Number((clipSec + timing.clipsStartSec).toFixed(3));
+}
+
+export function isInPureIntro(
+  globalSec: number,
+  timing: Pick<BookendTiming, 'introEnabled' | 'introMode' | 'clipsStartSec'>
+): boolean {
+  return timing.introEnabled && timing.introMode === 'card' && globalSec < timing.clipsStartSec - 0.01;
+}
 
 export interface OutroTiming {
   enabled: boolean;

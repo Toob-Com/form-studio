@@ -1,7 +1,30 @@
 import React, { useRef, useState } from 'react';
-import type { OutroBackgroundStyle, OutroTemplateId } from '../../shared/types';
+import type {
+  IntroBackgroundStyle,
+  IntroMode,
+  IntroTemplateId,
+  OutroBackgroundStyle,
+  OutroTemplateId,
+} from '../../shared/types';
+import { INTRO_BG_THEMES, INTRO_PRESETS } from '../../shared/introUtils';
 import { OUTRO_BG_THEMES, OUTRO_PRESETS } from '../../shared/outroUtils';
 import { useProject } from '../context/ProjectContext';
+import { previewAudioMixer } from '../services/previewAudioMixer';
+
+const INTRO_TEMPLATE_ORDER: Array<{ id: IntroTemplateId; icon: string }> = [
+  { id: 'clinic-opening', icon: '🏥' },
+  { id: 'cinematic-blur', icon: '✨' },
+  { id: 'reels-hook', icon: '⚡' },
+  { id: 'minimal-clean', icon: '🌙' },
+];
+
+const INTRO_BG_ORDER: IntroBackgroundStyle[] = [
+  'clinic-emerald',
+  'blur-first-frame',
+  'dark-cinema',
+  'warm-gold',
+  'pure-black',
+];
 
 const TEMPLATE_ORDER: Array<{ id: OutroTemplateId; icon: string }> = [
   { id: 'brand-clinic', icon: '🏥' },
@@ -24,10 +47,19 @@ export const OutroPanel: React.FC = () => {
     hasBackend,
     assets,
     clips,
+    projectName,
+    latestAiPlan,
     bgm,
     setBgm,
     fades,
     updateFades,
+    intro,
+    updateIntro,
+    applyIntroTemplate,
+    pickIntroLogo,
+    setIntroLogoFromBrowserFile,
+    setIntroLogoFromAsset,
+    clearIntroLogo,
     outro,
     updateOutro,
     applyOutroTemplate,
@@ -35,6 +67,7 @@ export const OutroPanel: React.FC = () => {
     setOutroLogoFromBrowserFile,
     setOutroLogoFromAsset,
     clearOutroLogo,
+    bookendTiming,
     outroTiming,
     totalDurationSec,
     setPlayheadSec,
@@ -43,10 +76,54 @@ export const OutroPanel: React.FC = () => {
     setGlobalNotice,
   } = useProject();
 
+  const [introLogoError, setIntroLogoError] = useState('');
   const [logoError, setLogoError] = useState('');
+  const introLogoInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   const imageAssets = assets.filter((a) => a.kind === 'image');
+
+  const handlePickIntroLogo = () => {
+    setIntroLogoError('');
+    if (isElectron) {
+      void pickIntroLogo().catch((err) => {
+        setIntroLogoError((err as Error).message);
+      });
+    } else {
+      introLogoInputRef.current?.click();
+    }
+  };
+
+  const handleIntroLogoBrowserFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIntroLogoError('');
+    try {
+      await setIntroLogoFromBrowserFile(file);
+    } catch (err) {
+      setIntroLogoError((err as Error).message);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handlePreviewOpening = () => {
+    if (clips.length === 0) return;
+    previewAudioMixer.unlock();
+    setPlayheadSec(0);
+    setIsPlaying(true);
+  };
+
+  const handleFillIntroFromAiOrProject = () => {
+    const nextHeadline = latestAiPlan?.title?.trim() || projectName.trim() || 'FORM MASSAGE';
+    const nextSub = latestAiPlan?.hookLine?.trim() || intro.subtitle;
+    updateIntro({
+      enabled: true,
+      headline: nextHeadline,
+      subtitle: nextSub,
+    });
+    setGlobalNotice('ดึงหัวข้อเปิดคลิปจากแผน AI / ชื่อโปรเจกต์แล้ว');
+  };
 
   const handlePickLogo = async () => {
     setLogoError('');
@@ -76,6 +153,7 @@ export const OutroPanel: React.FC = () => {
 
   const handlePreviewEnding = () => {
     if (clips.length === 0) return;
+    previewAudioMixer.unlock();
     const target = outroTiming.enabled
       ? Math.max(0, Number((outroTiming.outroStartSec - 1.5).toFixed(2)))
       : Math.max(0, Number((totalDurationSec - 4).toFixed(2)));
@@ -108,6 +186,299 @@ export const OutroPanel: React.FC = () => {
 
   return (
     <div className="inspector-section">
+      {/* Section 0: Opening Title / Intro */}
+      <div className="overlay-card">
+        <div className="panel-header">
+          <strong>✨ Title เปิดคลิป (Intro)</strong>
+          <button
+            type="button"
+            className="btn-sm btn-primary"
+            disabled={clips.length === 0}
+            title="ข้ามไป 0:00 แล้วเล่นพรีวิวช่วงเปิดคลิปทันที"
+            onClick={handlePreviewOpening}
+          >
+            ▶ ดูช่วงเปิดคลิป
+          </button>
+        </div>
+
+        <label className="checkbox-row outro-enable-toggle">
+          <input
+            type="checkbox"
+            checked={intro.enabled}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              updateIntro({ enabled: checked });
+              if (checked && clips.length > 0) {
+                setGlobalNotice(
+                  `เปิดใช้ Title เปิดคลิป "${INTRO_PRESETS[intro.template].label}" (${intro.mode === 'card' ? `การ์ด +${bookendTiming.clipsStartSec.toFixed(1)}s` : 'ซ้อนต้นคลิป'})`
+                );
+              }
+            }}
+          />
+          <span>
+            <strong>เปิดใช้ Title เปิดคลิป</strong>
+            {intro.enabled && bookendTiming.introEnabled && (
+              <span className="muted-text">
+                {' '}
+                (ยาว {bookendTiming.introDurationSec.toFixed(1)}s •{' '}
+                {intro.mode === 'card'
+                  ? `เข้าคลิปที่ ${bookendTiming.clipsStartSec.toFixed(1)}s`
+                  : 'ซ้อนต้นคลิป'})
+              </span>
+            )}
+          </span>
+        </label>
+
+        {/* 4 Intro Template Cards */}
+        <div className="field-group">
+          <span className="field-label">เลือกเทมเพลตเปิดคลิปสำเร็จรูป</span>
+          <div className="outro-template-grid">
+            {INTRO_TEMPLATE_ORDER.map(({ id, icon }) => {
+              const preset = INTRO_PRESETS[id];
+              const isSelected = intro.enabled && intro.template === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`outro-template-card ${isSelected ? 'is-active' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => applyIntroTemplate(id)}
+                >
+                  <strong>
+                    {icon} {preset.label}
+                  </strong>
+                  <span className="muted-text">{preset.shortDesc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {intro.enabled && (
+          <>
+            <div className="field-group">
+              <span className="field-label">รูปแบบการเปิดคลิป</span>
+              <div className="inline-row">
+                <button
+                  type="button"
+                  className={`btn-sm ${intro.mode === 'card' ? 'btn-primary' : ''}`}
+                  aria-pressed={intro.mode === 'card'}
+                  onClick={() => updateIntro({ mode: 'card' as IntroMode })}
+                >
+                  การ์ดเปิดคลิปแยก (เชื่อม xfade)
+                </button>
+                <button
+                  type="button"
+                  className={`btn-sm ${intro.mode === 'overlay' ? 'btn-primary' : ''}`}
+                  aria-pressed={intro.mode === 'overlay'}
+                  onClick={() => updateIntro({ mode: 'overlay' as IntroMode })}
+                >
+                  Title ซ้อนต้นคลิป (Reels)
+                </button>
+              </div>
+            </div>
+
+            {intro.mode === 'card' && (
+              <div className="field-group">
+                <span className="field-label">สไตล์พื้นหลังเปิดคลิป</span>
+                <div className="outro-bg-chips">
+                  {INTRO_BG_ORDER.map((bgId) => {
+                    const theme = INTRO_BG_THEMES[bgId];
+                    const active = intro.backgroundStyle === bgId;
+                    return (
+                      <button
+                        key={bgId}
+                        type="button"
+                        className={`outro-bg-chip ${active ? 'is-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => updateIntro({ backgroundStyle: bgId })}
+                      >
+                        <span
+                          className="outro-bg-swatch"
+                          style={{
+                            background: theme.cssBackground,
+                            borderColor: theme.accentHex,
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span>{theme.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="form-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="intro-dur-slider">ความยาวช่วงเปิดคลิป</label>
+                <span className="overlay-val-pill">{intro.durationSec.toFixed(1)} วิ</span>
+              </div>
+              <input
+                id="intro-dur-slider"
+                type="range"
+                min={1.5}
+                max={8}
+                step={0.5}
+                value={intro.durationSec}
+                onChange={(e) => updateIntro({ durationSec: Number(e.target.value) })}
+              />
+            </div>
+
+            {intro.mode === 'card' && (
+              <div className="timeline-controls">
+                <div className="field-group">
+                  <label htmlFor="intro-trans-select">รอยต่อเข้าคลิปแรก</label>
+                  <select
+                    id="intro-trans-select"
+                    value={intro.transitionOut}
+                    onChange={(e) =>
+                      updateIntro({
+                        transitionOut: e.target.value as 'fade' | 'fadeblack' | 'cut',
+                      })
+                    }
+                  >
+                    <option value="fade">ค่อยๆ ละลาย (Crossfade)</option>
+                    <option value="fadeblack">เฟดผ่านจอดำ (Fade Black)</option>
+                    <option value="cut">ตัดตรง (Cut)</option>
+                  </select>
+                </div>
+                {intro.transitionOut !== 'cut' && (
+                  <div className="field-group">
+                    <label htmlFor="intro-trans-dur">เวลารอยต่อ (วิ)</label>
+                    <input
+                      id="intro-trans-dur"
+                      type="number"
+                      min={0.2}
+                      max={1.5}
+                      step={0.1}
+                      value={intro.transitionDurationSec}
+                      onChange={(e) =>
+                        updateIntro({ transitionDurationSec: Number(e.target.value) || 0.6 })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="field-group">
+              <div className="overlay-slider-head">
+                <label htmlFor="intro-kicker">ป้ายแท็กด้านบน (Kicker)</label>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={handleFillIntroFromAiOrProject}
+                >
+                  ✨ ดึงจากแผน AI / ชื่อโปรเจกต์
+                </button>
+              </div>
+              <input
+                id="intro-kicker"
+                type="text"
+                placeholder="เช่น FORM MASSAGE • เคล็ดลับสุขภาพ"
+                value={intro.kicker}
+                onChange={(e) => updateIntro({ kicker: e.target.value })}
+              />
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="intro-headline">หัวข้อหลักเปิดคลิป (Headline)</label>
+              <input
+                id="intro-headline"
+                type="text"
+                placeholder="เช่น ผ่อนคลายตรงจุด คืนสมดุลร่างกาย"
+                value={intro.headline}
+                onChange={(e) => updateIntro({ headline: e.target.value })}
+              />
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="intro-subtitle">คำโปรยรอง (Subtitle)</label>
+              <input
+                id="intro-subtitle"
+                type="text"
+                placeholder="คำอธิบายสั้นๆ ใต้หัวข้อ (เว้นว่างได้)"
+                value={intro.subtitle}
+                onChange={(e) => updateIntro({ subtitle: e.target.value })}
+              />
+            </div>
+
+            {intro.mode === 'card' && (
+              <div className="field-group">
+                <span className="field-label">โลโก้การ์ดเปิดคลิป (ไม่บังคับ)</span>
+                <div className="inline-row">
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={!hasBackend}
+                    onClick={handlePickIntroLogo}
+                  >
+                    {intro.logoMediaUrl ? 'เปลี่ยนโลโก้เปิดคลิป' : '+ เลือกโลโก้เปิดคลิป'}
+                  </button>
+                  <input
+                    ref={introLogoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="file-input-hidden"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(e) => void handleIntroLogoBrowserFile(e)}
+                  />
+                  {intro.logoMediaUrl && (
+                    <button
+                      type="button"
+                      className="btn-sm btn-danger"
+                      onClick={clearIntroLogo}
+                    >
+                      เอาโลโก้ออก
+                    </button>
+                  )}
+                </div>
+                {introLogoError && (
+                  <div className="error-box" role="alert">
+                    {introLogoError}
+                  </div>
+                )}
+                {imageAssets.length > 0 && (
+                  <div className="overlay-quick-chips">
+                    {imageAssets.slice(0, 5).map((asset) => (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        className="btn-sm"
+                        onClick={() => setIntroLogoFromAsset(asset)}
+                      >
+                        ใช้ {asset.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {intro.logoMediaUrl && (
+                  <div className="form-group">
+                    <div className="overlay-slider-head">
+                      <label htmlFor="intro-logo-scale">ขนาดโลโก้เปิดคลิป</label>
+                      <span className="overlay-val-pill">
+                        {Math.round((intro.logoScale ?? 0.2) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="intro-logo-scale"
+                      type="range"
+                      min={0.12}
+                      max={0.4}
+                      step={0.02}
+                      value={intro.logoScale ?? 0.2}
+                      onChange={(e) => updateIntro({ logoScale: Number(e.target.value) })}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
       {/* Section 1: CapCut-style End Credit / Outro */}
       <div className="overlay-card">
         <div className="panel-header">

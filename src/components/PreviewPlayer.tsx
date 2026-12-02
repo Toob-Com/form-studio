@@ -7,6 +7,11 @@ import {
   wrapSubtitleText,
 } from '../../shared/subtitleUtils';
 import {
+  getIntroLayoutPlan,
+  INTRO_BG_THEMES,
+  INTRO_PRESETS,
+} from '../../shared/introUtils';
+import {
   getOutroLayoutPlan,
   OUTRO_BG_THEMES,
   OUTRO_PRESETS,
@@ -15,10 +20,12 @@ import {
   computeAudioEnvelopeGain,
   computeTimelineSegments,
   computeVideoFadeVisibility,
+  isInPureIntro,
   resolveTimelinePosition,
 } from '../../shared/timelineUtils';
 import { useProject } from '../context/ProjectContext';
 import * as backend from '../services/backendClient';
+import { previewAudioMixer } from '../services/previewAudioMixer';
 
 function formatTimecode(sec: number): string {
   const clamped = Math.max(0, sec);
@@ -79,8 +86,11 @@ export const PreviewPlayer: React.FC = () => {
     overlays,
     bgm,
     fades,
+    intro,
     outro,
+    bookendTiming,
     outroTiming,
+    toClipTime,
     totalDurationSec,
     playheadSec,
     setPlayheadSec,
@@ -117,15 +127,29 @@ export const PreviewPlayer: React.FC = () => {
     [clips, transition, transitionDurationSec, globalSpeed]
   );
 
+  const clipLocalPlayheadSec = Math.max(0, toClipTime(playheadSec));
+
   const pos = useMemo(
-    () => resolveTimelinePosition(segments, playheadSec),
-    [segments, playheadSec]
+    () => resolveTimelinePosition(segments, clipLocalPlayheadSec),
+    [segments, clipLocalPlayheadSec]
   );
 
+  const inPureIntro = clips.length > 0 && isInPureIntro(playheadSec, bookendTiming);
+  const inIntroCardZone =
+    bookendTiming.introEnabled &&
+    bookendTiming.introMode === 'card' &&
+    clips.length > 0 &&
+    playheadSec <= bookendTiming.introDurationSec + 0.01;
+  const inIntroOverlayZone =
+    bookendTiming.introEnabled &&
+    bookendTiming.introMode === 'overlay' &&
+    clips.length > 0 &&
+    clipLocalPlayheadSec <= bookendTiming.introDurationSec + 0.01;
+
   const inOutroZone =
-    outroTiming.enabled && clips.length > 0 && playheadSec >= outroTiming.outroStartSec - 0.01;
+    bookendTiming.outroEnabled && clips.length > 0 && playheadSec >= bookendTiming.outroStartSec - 0.01;
   const inPureOutro =
-    outroTiming.enabled && clips.length > 0 && playheadSec >= outroTiming.clipsDurationSec - 0.02;
+    bookendTiming.outroEnabled && clips.length > 0 && playheadSec >= bookendTiming.clipsEndSec - 0.02;
 
   const subMetrics = useMemo(
     () => getSubtitleMetrics(aspect, resolution, subtitleFontSize),
@@ -166,6 +190,7 @@ export const PreviewPlayer: React.FC = () => {
     subtitles,
     overlays,
     fades,
+    intro,
     outro,
   ]);
 
@@ -196,8 +221,8 @@ export const PreviewPlayer: React.FC = () => {
     const video = videoRef.current;
     if (!video || !pos || pos.activeSegment.clip.kind !== 'video') return;
 
-    if (inPureOutro) {
-      video.volume = 0;
+    if (inPureIntro || inPureOutro) {
+      previewAudioMixer.setElementGain(video, 0);
       if (!video.paused) video.pause();
       return;
     }
@@ -211,17 +236,18 @@ export const PreviewPlayer: React.FC = () => {
       }
     }
 
-    const clipVol = Math.max(0, Math.min(1, pos.activeSegment.clip.volume ?? 1));
+    const clipVol = Math.max(0, Math.min(2, pos.activeSegment.clip.volume ?? 1));
     const clipFadeGain = computeAudioEnvelopeGain(
-      playheadSec,
-      outroTiming.clipsDurationSec,
+      clipLocalPlayheadSec,
+      bookendTiming.clipsDurationSec,
       fades.clipAudioFadeInSec,
       fades.clipAudioFadeOutSec
     );
-    video.volume =
+    const targetClipGain =
       previewMuted || pos.activeSegment.clip.muted
         ? 0
-        : Math.max(0, Math.min(1, clipVol * clipFadeGain));
+        : Math.max(0, Math.min(2, clipVol * clipFadeGain));
+    previewAudioMixer.setElementGain(video, targetClipGain);
 
     const targetTime = pos.sourceSeekSec;
     if (Math.abs(video.currentTime - targetTime) > 0.28) {
@@ -239,7 +265,16 @@ export const PreviewPlayer: React.FC = () => {
     } else if (!video.paused) {
       video.pause();
     }
-  }, [pos, isPlaying, previewMuted, inPureOutro, playheadSec, outroTiming.clipsDurationSec, fades]);
+  }, [
+    pos,
+    isPlaying,
+    previewMuted,
+    inPureIntro,
+    inPureOutro,
+    clipLocalPlayheadSec,
+    bookendTiming.clipsDurationSec,
+    fades,
+  ]);
 
   // Keep previous clip's video element aligned during crossfade overlaps
   useEffect(() => {
@@ -286,6 +321,7 @@ export const PreviewPlayer: React.FC = () => {
 
     // Apply ducking preview approximation when active clip has unmuted audio + smooth fade-in/out
     const clipSpeaks =
+      !inPureIntro &&
       !inPureOutro &&
       Boolean(
         pos?.activeSegment.clip.kind === 'video' &&
@@ -302,7 +338,7 @@ export const PreviewPlayer: React.FC = () => {
     const effectiveVol = previewMuted
       ? 0
       : (bgm.duckSpeech && clipSpeaks ? baseVol * 0.45 : baseVol) * fadeGain;
-    audio.volume = Math.max(0, Math.min(1, effectiveVol));
+    previewAudioMixer.setElementGain(audio, Math.max(0, Math.min(1, effectiveVol)));
 
     if (Math.abs(audio.currentTime - targetTime) > 0.3) {
       try {
@@ -319,7 +355,17 @@ export const PreviewPlayer: React.FC = () => {
     } else if (!audio.paused) {
       audio.pause();
     }
-  }, [bgm, clips.length, isPlaying, playheadSec, previewMuted, pos, inPureOutro, totalDurationSec]);
+  }, [
+    bgm,
+    clips.length,
+    isPlaying,
+    playheadSec,
+    previewMuted,
+    pos,
+    inPureIntro,
+    inPureOutro,
+    totalDurationSec,
+  ]);
 
   useEffect(() => {
     if (pos) {
@@ -328,26 +374,25 @@ export const PreviewPlayer: React.FC = () => {
   }, [pos?.activeSegment.clip.id, setSelectedClipId]);
 
   const activeCues = useMemo(() => {
-    if (!burnSubtitles) return [];
+    if (!burnSubtitles || inPureIntro || inPureOutro) return [];
     return subtitles.filter(
       (c) =>
         c.text.trim().length > 0 &&
-        c.startSec <= playheadSec + 0.01 &&
-        c.endSec >= playheadSec - 0.01
+        c.startSec <= clipLocalPlayheadSec + 0.01 &&
+        c.endSec >= clipLocalPlayheadSec - 0.01
     );
-  }, [burnSubtitles, subtitles, playheadSec]);
+  }, [burnSubtitles, inPureIntro, inPureOutro, subtitles, clipLocalPlayheadSec]);
 
-  const activeOverlays = useMemo(
-    () =>
-      overlays.filter(
-        (ov) =>
-          ov.enabled &&
-          Boolean(ov.mediaUrl) &&
-          (ov.startSec === null || playheadSec >= ov.startSec - 0.02) &&
-          (ov.endSec === null || playheadSec <= ov.endSec + 0.02)
-      ),
-    [overlays, playheadSec]
-  );
+  const activeOverlays = useMemo(() => {
+    if (inPureIntro || inPureOutro) return [];
+    return overlays.filter(
+      (ov) =>
+        ov.enabled &&
+        Boolean(ov.mediaUrl) &&
+        (ov.startSec === null || clipLocalPlayheadSec >= ov.startSec - 0.02) &&
+        (ov.endSec === null || clipLocalPlayheadSec <= ov.endSec + 0.02)
+    );
+  }, [overlays, inPureIntro, inPureOutro, clipLocalPlayheadSec]);
 
   const activeAnalyses = useMemo(
     () =>
@@ -358,10 +403,10 @@ export const PreviewPlayer: React.FC = () => {
           aspect,
           resolution,
           subtitleFontSize,
-          totalDurationSec
+          bookendTiming.clipsDurationSec
         ),
       })),
-    [activeCues, aspect, resolution, subtitleFontSize, totalDurationSec]
+    [activeCues, aspect, resolution, subtitleFontSize, bookendTiming.clipsDurationSec]
   );
 
   const scaleX = frameSize.width / subMetrics.targetWidth;
@@ -373,6 +418,9 @@ export const PreviewPlayer: React.FC = () => {
   const togglePlay = () => {
     if (totalDurationSec <= 0) return;
     const willPlay = !isPlaying;
+    if (willPlay) {
+      previewAudioMixer.unlock();
+    }
     if (willPlay && playheadSec >= totalDurationSec - 0.05) {
       setPlayheadSec(0);
     }
@@ -392,9 +440,10 @@ export const PreviewPlayer: React.FC = () => {
         bgm.fadeInSec ?? 1.0,
         bgm.fadeOutSec ?? 2.0
       );
-      audio.volume = previewMuted
-        ? 0
-        : Math.max(0, Math.min(1, (bgm.volume ?? 0.35) * startFadeGain));
+      previewAudioMixer.setElementGain(
+        audio,
+        previewMuted ? 0 : Math.max(0, Math.min(1, (bgm.volume ?? 0.35) * startFadeGain))
+      );
       void audio.play().catch(() => {});
     }
     setIsPlaying(willPlay);
@@ -419,6 +468,7 @@ export const PreviewPlayer: React.FC = () => {
         subtitleFontSize,
         overlays,
         fades,
+        intro,
         outro,
         timeSec: playheadSec,
       });
@@ -432,8 +482,53 @@ export const PreviewPlayer: React.FC = () => {
   };
 
   const activeClip = pos?.activeSegment.clip ?? null;
+  const firstClip = clips.length > 0 ? clips[0] : null;
   const lastClip = clips.length > 0 ? clips[clips.length - 1] : null;
   const prevClip = pos?.previousSegment?.clip ?? null;
+
+  // Live Opening Title (Intro Card / Intro Overlay) layer math
+  const introTheme =
+    INTRO_BG_THEMES[intro.backgroundStyle] ?? INTRO_BG_THEMES['clinic-emerald'];
+  const introLayout = getIntroLayoutPlan(
+    aspect,
+    resolution,
+    Boolean(intro.logoMediaUrl) && intro.mode === 'card'
+  );
+  const introLocalSec = inIntroCardZone
+    ? Math.max(0, playheadSec)
+    : inIntroOverlayZone
+      ? Math.max(0, clipLocalPlayheadSec)
+      : 0;
+  const introOutTransProgress =
+    inIntroCardZone &&
+    bookendTiming.introTransitionSec > 0 &&
+    intro.transitionOut !== 'cut' &&
+    playheadSec > bookendTiming.clipsStartSec
+      ? Math.max(
+          0,
+          Math.min(1, (playheadSec - bookendTiming.clipsStartSec) / bookendTiming.introTransitionSec)
+        )
+      : 0;
+  const introCardOpacity = !inIntroCardZone
+    ? 0
+    : intro.transitionOut === 'fadeblack' && bookendTiming.introTransitionSec > 0
+      ? Math.max(0, 1 - introOutTransProgress * 2)
+      : 1 - introOutTransProgress;
+  const introFadeBlackDipOpacity =
+    inIntroCardZone &&
+    intro.transitionOut === 'fadeblack' &&
+    bookendTiming.introTransitionSec > 0 &&
+    introOutTransProgress > 0
+      ? introOutTransProgress < 0.5
+        ? introOutTransProgress * 2
+        : (1 - introOutTransProgress) * 2
+      : 0;
+  const introTextReveal = Math.max(0, Math.min(1, introLocalSec / 0.42));
+  const introTailFade = Math.max(
+    0,
+    Math.min(1, (bookendTiming.introDurationSec - introLocalSec) / 0.42)
+  );
+  const introContentAlpha = Math.min(introTextReveal, introTailFade);
   const transProgress = pos?.transitionProgress ?? null;
   const activeTransitionType = pos?.activeSegment.effectiveTransition ?? 'cut';
   const blendOpacity =
@@ -634,7 +729,7 @@ export const PreviewPlayer: React.FC = () => {
                   />
                 )}
 
-                {!inPureOutro &&
+                {!inPureIntro && !inPureOutro &&
                   activeOverlays.map((ov) => (
                     <img
                       key={ov.id}
@@ -657,7 +752,7 @@ export const PreviewPlayer: React.FC = () => {
                   />
                 )}
 
-                {!inPureOutro && activeCues.length > 0 && (
+                {!inPureIntro && !inPureOutro && activeCues.length > 0 && (
                   <div
                     className="preview-subtitle-overlay"
                     style={{
@@ -671,6 +766,149 @@ export const PreviewPlayer: React.FC = () => {
                         wrapSubtitleText(cue.text, subMetrics.maxCharsPerLine).join('\n')
                       )
                       .join('\n')}
+                  </div>
+                )}
+
+                {inIntroOverlayZone && introContentAlpha > 0.01 && (
+                  <div
+                    className="preview-intro-overlay-layer"
+                    style={{
+                      opacity: introContentAlpha,
+                      transform: `translateY(${((1 - introTextReveal) * 10).toFixed(1)}px)`,
+                      paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                    }}
+                  >
+                    {intro.kicker.trim() && (
+                      <div
+                        className="preview-outro-badge"
+                        style={{
+                          fontSize: `${Math.max(7.5, introLayout.badgeFontSize * scaleX).toFixed(1)}px`,
+                          color: introTheme.accentHex,
+                          borderColor: introTheme.accentHex,
+                        }}
+                      >
+                        {intro.kicker}
+                      </div>
+                    )}
+                    {intro.headline.trim() && (
+                      <div
+                        className="preview-intro-overlay-title"
+                        style={{
+                          fontSize: `${Math.max(11, introLayout.titleFontSize * 0.96 * scaleX).toFixed(1)}px`,
+                        }}
+                      >
+                        {intro.headline}
+                      </div>
+                    )}
+                    {intro.subtitle.trim() && (
+                      <div
+                        className="preview-intro-overlay-sub"
+                        style={{
+                          fontSize: `${Math.max(8, introLayout.subFontSize * 0.96 * scaleX).toFixed(1)}px`,
+                        }}
+                      >
+                        {intro.subtitle}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {introFadeBlackDipOpacity > 0.01 && (
+                  <div
+                    className="preview-fade-curtain"
+                    style={{ opacity: introFadeBlackDipOpacity, zIndex: 11 }}
+                    aria-hidden="true"
+                  />
+                )}
+
+                {inIntroCardZone && introCardOpacity > 0.01 && (
+                  <div
+                    className="preview-outro-layer"
+                    style={{
+                      opacity: introCardOpacity,
+                      background:
+                        intro.backgroundStyle === 'blur-first-frame'
+                          ? '#0a0c10'
+                          : introTheme.cssBackground,
+                    }}
+                  >
+                    {intro.backgroundStyle === 'blur-first-frame' && firstClip && (
+                      <>
+                        {firstClip.kind === 'image' ? (
+                          <img
+                            className="preview-outro-blur-bg"
+                            src={firstClip.mediaUrl}
+                            alt=""
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <video
+                            className="preview-outro-blur-bg"
+                            src={firstClip.mediaUrl}
+                            muted
+                            playsInline
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="preview-outro-blur-scrim" aria-hidden="true" />
+                      </>
+                    )}
+
+                    <div
+                      className="preview-outro-card"
+                      style={{
+                        opacity: introContentAlpha,
+                        transform: `translateY(${((1 - introTextReveal) * 12).toFixed(1)}px)`,
+                        paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                      }}
+                    >
+                      {intro.logoMediaUrl && (
+                        <img
+                          className="preview-outro-logo"
+                          src={intro.logoMediaUrl}
+                          alt={intro.logoName || 'Intro Logo'}
+                          style={{
+                            width: `${((intro.logoScale ?? 0.2) * 100).toFixed(1)}%`,
+                          }}
+                        />
+                      )}
+                      {intro.kicker.trim() && (
+                        <div
+                          className="preview-outro-badge"
+                          style={{
+                            fontSize: `${Math.max(7.5, introLayout.badgeFontSize * scaleX).toFixed(1)}px`,
+                            color: introTheme.accentHex,
+                            borderColor: introTheme.accentHex,
+                          }}
+                        >
+                          {intro.kicker}
+                        </div>
+                      )}
+                      {intro.headline.trim() && (
+                        <div
+                          className="preview-outro-headline"
+                          style={{
+                            fontSize: `${Math.max(11, introLayout.titleFontSize * scaleX).toFixed(1)}px`,
+                            color:
+                              intro.template === 'clinic-opening'
+                                ? introTheme.accentHex
+                                : '#ffffff',
+                          }}
+                        >
+                          {intro.headline}
+                        </div>
+                      )}
+                      {intro.subtitle.trim() && (
+                        <div
+                          className="preview-outro-subtitle"
+                          style={{
+                            fontSize: `${Math.max(8, introLayout.subFontSize * scaleX).toFixed(1)}px`,
+                          }}
+                        >
+                          {intro.subtitle}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1007,6 +1245,10 @@ export const PreviewPlayer: React.FC = () => {
           </button>
           {snapshotInfo ? (
             <span className="nle-muted-xs">{snapshotInfo}</span>
+          ) : inPureIntro ? (
+            <span className="nle-muted-xs">
+              ✨ เปิดคลิป: {INTRO_PRESETS[intro.template]?.label ?? intro.template}
+            </span>
           ) : inPureOutro ? (
             <span className="nle-muted-xs">
               🎬 ปิดท้าย: {OUTRO_PRESETS[outro.template]?.label ?? outro.template}

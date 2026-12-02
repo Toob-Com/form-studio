@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { analyzeSubtitleCue } from '../../shared/subtitleUtils';
 import { useProject, type InspectorTabId } from '../context/ProjectContext';
 import { AiAssistPanel } from './AiAssistPanel';
@@ -15,7 +15,7 @@ const TABS: Array<{ id: InspectorTabId; label: string }> = [
   { id: 'overlays', label: 'ภาพซ้อน' },
   { id: 'music', label: 'เพลง' },
   { id: 'subtitles', label: 'ซับไตเติล' },
-  { id: 'outro', label: 'ปิดท้าย/เฟด' },
+  { id: 'outro', label: 'เปิด/ปิดท้าย' },
   { id: 'export', label: 'ส่งออก' },
 ];
 
@@ -33,23 +33,35 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
     setActiveInspectorTab,
     overlays,
     bgm,
+    intro,
     outro,
     subtitles,
     aspect,
     resolution,
     subtitleFontSize,
-    totalDurationSec,
+    clipsDurationSec,
   } = useProject();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    const idx = TABS.findIndex((t) => t.id === activeInspectorTab);
+    if (idx !== -1) {
+      tabRefs.current[idx]?.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'nearest',
+        block: 'nearest',
+      });
+    }
+  }, [activeInspectorTab]);
 
   const subtitleWarnCount = useMemo(
     () =>
       subtitles.filter(
         (c) =>
-          analyzeSubtitleCue(c, aspect, resolution, subtitleFontSize, totalDurationSec)
+          analyzeSubtitleCue(c, aspect, resolution, subtitleFontSize, clipsDurationSec)
             .status === 'warn'
       ).length,
-    [subtitles, aspect, resolution, subtitleFontSize, totalDurationSec]
+    [subtitles, aspect, resolution, subtitleFontSize, clipsDurationSec]
   );
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -122,8 +134,8 @@ export const InspectorDock: React.FC<InspectorDockProps> = ({
                 {tab.id === 'music' && bgm && (
                   <span className="nle-tab-music-dot" aria-label="มีเพลงประกอบ" />
                 )}
-                {tab.id === 'outro' && outro.enabled && (
-                  <span className="nle-tab-music-dot" aria-label="เปิดใช้ปิดท้าย/End Credit" />
+                {tab.id === 'outro' && (intro.enabled || outro.enabled) && (
+                  <span className="nle-tab-music-dot" aria-label="เปิดใช้ Title เปิดคลิปหรือปิดท้าย" />
                 )}
                 {tab.id === 'subtitles' && subtitleWarnCount > 0 && (
                   <span className="nle-tab-warn-badge" title={`พบคำเตือน ${subtitleWarnCount} จุด`}>

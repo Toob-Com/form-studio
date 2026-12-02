@@ -18,6 +18,8 @@ import type {
   FitMode,
   GeminiModelId,
   ImageOverlay,
+  IntroOptions,
+  IntroTemplateId,
   MediaAsset,
   OutroOptions,
   OutroTemplateId,
@@ -38,16 +40,20 @@ import {
   type PushOptions,
 } from '../../shared/history';
 import type { PlatformPreset } from '../../shared/labels';
+import { createDefaultIntro, INTRO_PRESETS } from '../../shared/introUtils';
 import {
   createDefaultOutro,
   DEFAULT_FADE_OPTIONS,
   OUTRO_PRESETS,
 } from '../../shared/outroUtils';
 import {
-  computeOutroTiming,
+  computeBookendTiming,
   computeTimelineSegments,
   reorderArrayItem,
   splitClipsAtPlayhead,
+  toClipTime as toClipTimeHelper,
+  toGlobalTime as toGlobalTimeHelper,
+  type BookendTiming,
   type OutroTiming,
 } from '../../shared/timelineUtils';
 import * as backend from '../services/backendClient';
@@ -100,6 +106,7 @@ export interface ProjectSnapshot {
   overlays: ImageOverlay[];
   bgm: BgmOptions | null;
   fades: ProjectFadeOptions;
+  intro: IntroOptions;
   outro: OutroOptions;
 }
 
@@ -120,6 +127,7 @@ const INITIAL_SNAPSHOT: ProjectSnapshot = {
   overlays: [],
   bgm: null,
   fades: { ...DEFAULT_FADE_OPTIONS },
+  intro: createDefaultIntro('clinic-opening'),
   outro: createDefaultOutro('brand-clinic'),
 };
 
@@ -198,9 +206,19 @@ interface ProjectContextValue {
   clipsDurationSec: number;
   totalDurationSec: number;
   totalOverlapSec: number;
+  bookendTiming: BookendTiming;
   outroTiming: OutroTiming;
+  toClipTime: (globalSec: number) => number;
+  toGlobalTime: (clipSec: number) => number;
   fades: ProjectFadeOptions;
   updateFades: (patch: Partial<ProjectFadeOptions>) => void;
+  intro: IntroOptions;
+  updateIntro: (patch: Partial<IntroOptions>) => void;
+  applyIntroTemplate: (template: IntroTemplateId) => void;
+  pickIntroLogo: () => Promise<void>;
+  setIntroLogoFromBrowserFile: (file: File) => Promise<void>;
+  setIntroLogoFromAsset: (asset: MediaAsset) => void;
+  clearIntroLogo: () => void;
   outro: OutroOptions;
   updateOutro: (patch: Partial<OutroOptions>) => void;
   applyOutroTemplate: (template: OutroTemplateId) => void;
@@ -692,10 +710,18 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const splitClipAtTime = useCallback(
     (timeSec?: number): boolean => {
-      const targetSec = typeof timeSec === 'number' ? timeSec : playheadSec;
+      const computed = computeTimelineSegments(
+        present.clips,
+        present.transition,
+        present.transitionDurationSec,
+        present.globalSpeed
+      );
+      const timing = computeBookendTiming(computed.totalDurationSec, present.intro, present.outro);
+      const targetClipSec =
+        typeof timeSec === 'number' ? timeSec : toClipTimeHelper(playheadSec, timing);
       const result = splitClipsAtPlayhead(
         present.clips,
-        targetSec,
+        targetClipSec,
         present.transition,
         present.transitionDurationSec,
         present.globalSpeed,
@@ -708,7 +734,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       commit((p) => ({ ...p, clips: result.clips }));
       setSelectedClipId(result.rightClipId);
       setGlobalNotice(
-        `ตัดแบ่ง "${result.splitClipName}" ที่ ${targetSec.toFixed(1)}s แล้ว (เลือกท่อนที่ไม่ต้องการแล้วกดลบได้เลย)`
+        `ตัดแบ่ง "${result.splitClipName}" ที่ ${toGlobalTimeHelper(targetClipSec, timing).toFixed(1)}s แล้ว (เลือกท่อนที่ไม่ต้องการแล้วกดลบได้เลย)`
       );
       return true;
     },
@@ -717,6 +743,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       playheadSec,
       present.clips,
       present.globalSpeed,
+      present.intro,
+      present.outro,
       present.transition,
       present.transitionDurationSec,
     ]
@@ -1072,6 +1100,111 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [commit]
   );
 
+  const updateIntro = useCallback(
+    (patch: Partial<IntroOptions>) => {
+      commit(
+        (p) => {
+          const next = { ...p.intro, ...patch };
+          next.durationSec = Math.max(1.5, Math.min(8, Number(next.durationSec) || 2.5));
+          next.transitionDurationSec = Math.max(
+            0,
+            Math.min(1.5, Number(next.transitionDurationSec) || 0)
+          );
+          if (typeof next.logoScale === 'number') {
+            next.logoScale = Math.max(0.12, Math.min(0.4, next.logoScale));
+          }
+          return { ...p, intro: next };
+        },
+        { mergeKey: 'project-intro' }
+      );
+    },
+    [commit]
+  );
+
+  const applyIntroTemplate = useCallback(
+    (template: IntroTemplateId) => {
+      const preset = INTRO_PRESETS[template];
+      if (!preset) return;
+      commit((p) => ({
+        ...p,
+        intro: {
+          ...p.intro,
+          ...preset.defaults,
+          enabled: true,
+        },
+      }));
+      setGlobalNotice(`เลือกเทมเพลตเปิดคลิป "${preset.label}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const pickIntroLogo = useCallback(async () => {
+    if (!window.ttmApi) return;
+    const picked = await window.ttmApi.pickOverlayImage();
+    if (!picked) return;
+    commit((p) => ({
+      ...p,
+      intro: {
+        ...p.intro,
+        enabled: true,
+        logoPath: picked.path,
+        logoName: picked.name,
+        logoMediaUrl: picked.mediaUrl,
+        logoScale: p.intro.logoScale ?? 0.2,
+      },
+    }));
+    setGlobalNotice(`ตั้งโลโก้เปิดคลิป "${picked.name}" แล้ว`);
+  }, [commit]);
+
+  const setIntroLogoFromBrowserFile = useCallback(
+    async (file: File) => {
+      const uploaded = await backend.uploadBrowserOverlayImage(file);
+      commit((p) => ({
+        ...p,
+        intro: {
+          ...p.intro,
+          enabled: true,
+          logoPath: uploaded.path,
+          logoName: uploaded.name,
+          logoMediaUrl: uploaded.mediaUrl,
+          logoScale: p.intro.logoScale ?? 0.2,
+        },
+      }));
+      setGlobalNotice(`ตั้งโลโก้เปิดคลิป "${uploaded.name}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const setIntroLogoFromAsset = useCallback(
+    (asset: MediaAsset) => {
+      commit((p) => ({
+        ...p,
+        intro: {
+          ...p.intro,
+          enabled: true,
+          logoPath: asset.path,
+          logoName: asset.name,
+          logoMediaUrl: asset.mediaUrl,
+          logoScale: p.intro.logoScale ?? 0.2,
+        },
+      }));
+      setGlobalNotice(`ตั้งโลโก้เปิดคลิปจาก "${asset.name}" แล้ว`);
+    },
+    [commit]
+  );
+
+  const clearIntroLogo = useCallback(() => {
+    commit((p) => ({
+      ...p,
+      intro: {
+        ...p.intro,
+        logoPath: undefined,
+        logoName: undefined,
+        logoMediaUrl: undefined,
+      },
+    }));
+  }, [commit]);
+
   const updateOutro = useCallback(
     (patch: Partial<OutroOptions>) => {
       commit(
@@ -1202,6 +1335,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       overlays: present.overlays,
       bgm: present.bgm,
       fades: present.fades,
+      intro: present.intro,
       outro: present.outro,
     };
     const savedPath = await backend.saveProjectCompat(data);
@@ -1230,6 +1364,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           overlays: data.overlays || [],
           bgm: data.bgm || null,
           fades: data.fades ? { ...DEFAULT_FADE_OPTIONS, ...data.fades } : { ...DEFAULT_FADE_OPTIONS },
+          intro: data.intro
+            ? { ...createDefaultIntro(data.intro.template || 'clinic-opening'), ...data.intro }
+            : createDefaultIntro('clinic-opening'),
           outro: data.outro
             ? { ...createDefaultOutro(data.outro.template || 'brand-clinic'), ...data.outro }
             : createDefaultOutro('brand-clinic'),
@@ -1329,6 +1466,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         overlays: present.overlays,
         bgm: present.bgm,
         fades: present.fades,
+        intro: present.intro,
         outro: present.outro,
       };
       try {
@@ -1345,18 +1483,28 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [present.clips, selectedClipId]
   );
 
-  const { clipsDurationSec, totalDurationSec, totalOverlapSec, outroTiming } = useMemo(() => {
+  const { clipsDurationSec, totalDurationSec, totalOverlapSec, bookendTiming, outroTiming } = useMemo(() => {
     const computed = computeTimelineSegments(
       present.clips,
       present.transition,
       present.transitionDurationSec,
       present.globalSpeed
     );
-    const outroT = computeOutroTiming(computed.totalDurationSec, present.outro);
+    const bt = computeBookendTiming(computed.totalDurationSec, present.intro, present.outro);
+    const outroT: OutroTiming = {
+      enabled: bt.outroEnabled,
+      clipsDurationSec: bt.clipsDurationSec,
+      outroStartSec: bt.outroStartSec,
+      outroEndSec: bt.outroEndSec,
+      outroDurationSec: bt.outroDurationSec,
+      transitionSec: bt.outroTransitionSec,
+      finalTotalDurationSec: bt.finalTotalDurationSec,
+    };
     return {
       clipsDurationSec: Number(computed.totalDurationSec.toFixed(2)),
-      totalDurationSec: Number(outroT.finalTotalDurationSec.toFixed(2)),
+      totalDurationSec: Number(bt.finalTotalDurationSec.toFixed(2)),
       totalOverlapSec: Number(computed.totalOverlapSec.toFixed(2)),
+      bookendTiming: bt,
       outroTiming: outroT,
     };
   }, [
@@ -1364,8 +1512,19 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     present.transition,
     present.transitionDurationSec,
     present.globalSpeed,
+    present.intro,
     present.outro,
   ]);
+
+  const toClipTime = useCallback(
+    (globalSec: number) => toClipTimeHelper(globalSec, bookendTiming),
+    [bookendTiming]
+  );
+
+  const toGlobalTime = useCallback(
+    (clipSec: number) => toGlobalTimeHelper(clipSec, bookendTiming),
+    [bookendTiming]
+  );
 
   useEffect(() => {
     setPlayheadSec((prev) => {
@@ -1400,9 +1559,19 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         clipsDurationSec,
         totalDurationSec,
         totalOverlapSec,
+        bookendTiming,
         outroTiming,
+        toClipTime,
+        toGlobalTime,
         fades: present.fades,
         updateFades,
+        intro: present.intro,
+        updateIntro,
+        applyIntroTemplate,
+        pickIntroLogo,
+        setIntroLogoFromBrowserFile,
+        setIntroLogoFromAsset,
+        clearIntroLogo,
         outro: present.outro,
         updateOutro,
         applyOutroTemplate,

@@ -180,13 +180,31 @@ describe('production webServer + TTMC Auth & SSO (Plesk Node.js)', () => {
           subtitles: [],
           overlays: [],
           bgm: null,
+          intro: {
+            enabled: true,
+            mode: 'card',
+            template: 'clinic-opening',
+            backgroundStyle: 'clinic-emerald',
+            durationSec: 2.5,
+            transitionOut: 'fade',
+            transitionDurationSec: 0.6,
+            kicker: 'FORM',
+            headline: 'Test',
+            subtitle: '',
+            logoPath: path.resolve(__dirname, '..', 'package.json'),
+            logoName: 'package.json',
+          },
         },
       }),
     });
     expect(lfiRes.status).toBe(200);
-    const lfiBody = (await lfiRes.json()) as { data: { clips: unknown[] }; missingFiles: string[] };
+    const lfiBody = (await lfiRes.json()) as {
+      data: { clips: unknown[]; intro?: { logoPath?: string } | null };
+      missingFiles: string[];
+    };
     expect(lfiBody.data.clips).toHaveLength(0);
-    expect(lfiBody.missingFiles).toHaveLength(1);
+    expect(lfiBody.data.intro?.logoPath).toBeUndefined();
+    expect(lfiBody.missingFiles).toHaveLength(2);
   });
 
   it('supports TTMC SSO redirect (/api/auth/sso?token=...) and logout', async () => {
@@ -519,7 +537,7 @@ describe('multi-worker Plesk Passenger persistence (upload + export status + dow
         result?: { downloadUrl: string; sizeBytes: number };
         error?: string;
       } | null = null;
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 80; i++) {
         const statusRes = await fetch(`${urlB}/api/export/status/${jobId}`);
         expect(statusRes.status).toBe(200);
         const body = (await statusRes.json()) as {

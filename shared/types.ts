@@ -80,6 +80,38 @@ export interface ProjectFadeOptions {
   clipAudioFadeOutSec: number; // 0 - 5s original clip audio fade-out
 }
 
+export type IntroMode = 'card' | 'overlay';
+
+export type IntroTemplateId =
+  | 'clinic-opening'
+  | 'cinematic-blur'
+  | 'reels-hook'
+  | 'minimal-clean';
+
+export type IntroBackgroundStyle =
+  | 'clinic-emerald'
+  | 'dark-cinema'
+  | 'warm-gold'
+  | 'blur-first-frame'
+  | 'pure-black';
+
+export interface IntroOptions {
+  enabled: boolean;
+  mode: IntroMode;
+  template: IntroTemplateId;
+  backgroundStyle: IntroBackgroundStyle;
+  durationSec: number; // 1.5 - 8.0s
+  transitionOut: 'fade' | 'fadeblack' | 'cut';
+  transitionDurationSec: number; // 0 - 1.5s
+  kicker: string;
+  headline: string;
+  subtitle: string;
+  logoPath?: string;
+  logoName?: string;
+  logoMediaUrl?: string;
+  logoScale?: number; // 0.12 - 0.40 fraction of video width
+}
+
 export type OutroTemplateId =
   | 'brand-clinic'
   | 'social-cta'
@@ -151,6 +183,7 @@ export interface ExportRequest {
   overlays?: ImageOverlay[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;
+  intro?: IntroOptions | null;
   outro?: OutroOptions | null;
   outputPath: string;
 }
@@ -182,6 +215,7 @@ export interface PreviewSnapshotRequest {
   subtitleFontSize: number;
   overlays?: ImageOverlay[];
   fades?: ProjectFadeOptions;
+  intro?: IntroOptions | null;
   outro?: OutroOptions | null;
   timeSec: number;
 }
@@ -309,5 +343,6 @@ export interface SavedProjectData {
   overlays?: ImageOverlay[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;
+  intro?: IntroOptions | null;
   outro?: OutroOptions | null;
 }

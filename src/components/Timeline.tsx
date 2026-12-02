@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import type { ImageOverlay, SubtitleCue } from '../../shared/types';
 import { TRANSITION_THAI } from '../../shared/labels';
+import { INTRO_PRESETS } from '../../shared/introUtils';
 import { OUTRO_PRESETS } from '../../shared/outroUtils';
 import { analyzeSubtitleCue } from '../../shared/subtitleUtils';
 import {
@@ -58,8 +59,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     resolution,
     subtitleFontSize,
     bgm,
+    intro,
     outro,
+    bookendTiming,
     outroTiming,
+    toClipTime,
+    toGlobalTime,
     importFiles,
     insertAssetAt,
     updateClip,
@@ -317,18 +322,20 @@ export const Timeline: React.FC<TimelineProps> = ({
     const x = getTimelineXFromClientX(clientX);
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      const midPx = (seg.timelineStartSec + seg.outputDurationSec / 2) * pxPerSec;
+      const midPx = toGlobalTime(seg.timelineStartSec + seg.outputDurationSec / 2) * pxPerSec;
       if (x < midPx) return i;
     }
     return segments.length;
   };
 
   const getDropIndicatorPx = (insertIdx: number): number => {
-    if (segments.length === 0 || insertIdx <= 0) return 2;
-    if (insertIdx >= segments.length) {
-      return Math.round(segments[segments.length - 1].timelineEndSec * pxPerSec);
+    if (segments.length === 0 || insertIdx <= 0) {
+      return Math.max(2, Math.round(toGlobalTime(0) * pxPerSec));
     }
-    return Math.round(segments[insertIdx].timelineStartSec * pxPerSec);
+    if (insertIdx >= segments.length) {
+      return Math.round(toGlobalTime(segments[segments.length - 1].timelineEndSec) * pxPerSec);
+    }
+    return Math.round(toGlobalTime(segments[insertIdx].timelineStartSec) * pxPerSec);
   };
 
   const handleV1DragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -529,7 +536,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             type="button"
             className="nle-tool-btn"
             onClick={() => {
-              addSubtitleCue(playheadSec);
+              addSubtitleCue(Math.max(0, toClipTime(playheadSec)));
               setActiveInspectorTab('subtitles');
             }}
           >
@@ -545,11 +552,11 @@ export const Timeline: React.FC<TimelineProps> = ({
           </button>
           <button
             type="button"
-            className={`nle-tool-btn ${outro.enabled ? 'is-active-outro' : ''}`}
-            title="ตั้งค่าการ์ดปิดท้าย / End Credit และ Fade-in/out"
+            className={`nle-tool-btn ${intro.enabled || outro.enabled ? 'is-active-outro' : ''}`}
+            title="ตั้งค่า Title เปิดคลิป / ปิดท้าย End Credit และ Fade-in/out"
             onClick={() => setActiveInspectorTab('outro')}
           >
-            🎬 {outro.enabled ? 'ปิดท้าย ✓' : '+ ปิดท้าย'}
+            ✨ {intro.enabled || outro.enabled ? 'เปิด/ปิดท้าย ✓' : '+ เปิด/ปิดท้าย'}
           </button>
           <input
             ref={overlayInputRef}
@@ -677,8 +684,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ) : (
                   overlays.map((ov) => {
                     const start = ov.startSec ?? 0;
-                    const end = ov.endSec ?? Math.max(totalDurationSec, start + 5);
-                    const leftPx = start * pxPerSec;
+                    const end = ov.endSec ?? Math.max(bookendTiming.clipsDurationSec, start + 5);
+                    const leftPx = toGlobalTime(start) * pxPerSec;
                     const widthPx = Math.max(84, (end - start) * pxPerSec - 2);
                     return (
                       <div
@@ -695,7 +702,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                           setActiveInspectorTab('overlays');
                           if (ov.startSec !== null) {
                             setIsPlaying(false);
-                            setPlayheadSec(Number((ov.startSec + 0.05).toFixed(2)));
+                            setPlayheadSec(Number((toGlobalTime(ov.startSec) + 0.05).toFixed(2)));
                           }
                         }}
                         onKeyDown={(e) => {
@@ -737,6 +744,48 @@ export const Timeline: React.FC<TimelineProps> = ({
                 }}
                 onDrop={(e) => void handleV1Drop(e)}
               >
+                {bookendTiming.introEnabled && bookendTiming.introMode === 'card' && (
+                  <>
+                    <button
+                      type="button"
+                      className="nle-intro-block"
+                      style={{
+                        insetInlineStart: '0px',
+                        inlineSize: `${Math.max(64, Math.round(bookendTiming.introDurationSec * pxPerSec - 2))}px`,
+                      }}
+                      title={`Title เปิดคลิป: ${INTRO_PRESETS[intro.template]?.label ?? intro.template} (${bookendTiming.introDurationSec.toFixed(1)}s) — คลิกเพื่อแก้ไข`}
+                      onClick={() => {
+                        setIsPlaying(false);
+                        setPlayheadSec(0.2);
+                        setActiveInspectorTab('outro');
+                      }}
+                    >
+                      <span className="nle-clip-title">
+                        ✨ {INTRO_PRESETS[intro.template]?.label ?? 'เปิดคลิป'}
+                      </span>
+                      <span className="nle-clip-sub">
+                        {bookendTiming.introDurationSec.toFixed(1)}s • Intro
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`nle-transition-pill ${intro.transitionOut === 'cut' ? 'is-cut' : 'is-custom'}`}
+                      style={{
+                        insetInlineStart: `${Math.round(bookendTiming.clipsStartSec * pxPerSec)}px`,
+                      }}
+                      title={`รอยต่อ Intro → คลิปแรก: ${TRANSITION_THAI[intro.transitionOut]}${bookendTiming.introTransitionSec > 0 ? ` (${bookendTiming.introTransitionSec.toFixed(1)}s)` : ''} — คลิกเพื่อปรับในแท็บเปิด/ปิดท้าย`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsPlaying(false);
+                        setPlayheadSec(Number((bookendTiming.clipsStartSec + 0.05).toFixed(2)));
+                        setActiveInspectorTab('outro');
+                      }}
+                    >
+                      {intro.transitionOut === 'cut' ? '|' : '⇄'}
+                    </button>
+                  </>
+                )}
+
                 {segments.length === 0 ? (
                   <div className="nle-lane-empty">
                     ลากไฟล์วิดีโอ/รูปภาพจากคลังสื่อหรือจากเครื่องมาวางบนแทร็ก V1 ได้เลย
@@ -744,7 +793,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ) : (
                   segments.map((seg) => {
                     const isSelected = selectedClip?.id === seg.clip.id;
-                    const leftPx = seg.timelineStartSec * pxPerSec;
+                    const globalStartSec = toGlobalTime(seg.timelineStartSec);
+                    const leftPx = globalStartSec * pxPerSec;
                     const widthPx = Math.max(46, seg.outputDurationSec * pxPerSec - 2);
                     const hasCustomSpeed =
                       seg.clip.kind === 'video' && Math.abs(seg.effectiveSpeed - 1) > 0.01;
@@ -755,14 +805,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                             type="button"
                             className={`nle-transition-pill ${seg.effectiveTransition === 'cut' ? 'is-cut' : ''} ${seg.clip.transitionIn ? 'is-custom' : ''}`}
                             style={{
-                              insetInlineStart: `${Math.round(seg.timelineStartSec * pxPerSec)}px`,
+                              insetInlineStart: `${Math.round(globalStartSec * pxPerSec)}px`,
                             }}
                             title={`รอยต่อ #${seg.index} → #${seg.index + 1}: ${TRANSITION_THAI[seg.effectiveTransition]}${seg.effectiveFadeSec > 0 ? ` (${seg.effectiveFadeSec.toFixed(1)}s)` : ''} — คลิกเพื่อเปลี่ยนรอยต่อเฉพาะจุดนี้`}
                             onClick={(e) => {
                               e.stopPropagation();
                               setIsPlaying(false);
                               setSelectedClipId(seg.clip.id);
-                              setPlayheadSec(Number((seg.timelineStartSec + 0.02).toFixed(2)));
+                              setPlayheadSec(Number((globalStartSec + 0.02).toFixed(2)));
                               setActiveInspectorTab('clip');
                             }}
                           >
@@ -796,7 +846,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                           onClick={() => {
                             setIsPlaying(false);
                             setSelectedClipId(seg.clip.id);
-                            setPlayheadSec(Number((seg.timelineStartSec + 0.02).toFixed(2)));
+                            setPlayheadSec(Number((globalStartSec + 0.02).toFixed(2)));
                             setActiveInspectorTab('clip');
                           }}
                           onKeyDown={(e) => {
@@ -846,6 +896,25 @@ export const Timeline: React.FC<TimelineProps> = ({
                       </React.Fragment>
                     );
                   })
+                )}
+
+                {bookendTiming.introEnabled && bookendTiming.introMode === 'overlay' && (
+                  <button
+                    type="button"
+                    className="nle-intro-overlay-ribbon"
+                    style={{
+                      insetInlineStart: '0px',
+                      inlineSize: `${Math.max(58, Math.round(bookendTiming.introDurationSec * pxPerSec - 2))}px`,
+                    }}
+                    title={`Title ซ้อนต้นคลิป (${bookendTiming.introDurationSec.toFixed(1)}s) — คลิกเพื่อแก้ไข`}
+                    onClick={() => {
+                      setIsPlaying(false);
+                      setPlayheadSec(0.2);
+                      setActiveInspectorTab('outro');
+                    }}
+                  >
+                    ✨ TITLE ({bookendTiming.introDurationSec.toFixed(1)}s)
+                  </button>
                 )}
 
                 {outroTiming.enabled && (
@@ -907,7 +976,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   </div>
                 ) : (
                   subtitleAnalyses.map(({ cue, analysis }) => {
-                    const leftPx = cue.startSec * pxPerSec;
+                    const leftPx = toGlobalTime(cue.startSec) * pxPerSec;
                     const widthPx = Math.max(46, (cue.endSec - cue.startSec) * pxPerSec - 2);
                     return (
                       <div
@@ -922,7 +991,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         title={`${cue.startSec}s–${cue.endSec}s: ${cue.text} (ลากขอบซ้าย/ขวาเพื่อปรับช่วงเวลา)`}
                         onClick={() => {
                           setIsPlaying(false);
-                          setPlayheadSec(Number((cue.startSec + 0.05).toFixed(2)));
+                          setPlayheadSec(Number((toGlobalTime(cue.startSec) + 0.05).toFixed(2)));
                           setActiveInspectorTab('subtitles');
                         }}
                         onKeyDown={(e) => {

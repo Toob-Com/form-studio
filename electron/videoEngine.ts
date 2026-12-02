@@ -25,15 +25,21 @@ import {
   getTargetDimensions,
 } from '../shared/subtitleUtils';
 import {
+  generateIntroAssContent,
+  getIntroLayoutPlan,
+  INTRO_BG_THEMES,
+} from '../shared/introUtils';
+import {
   generateOutroAssContent,
   getOutroLayoutPlan,
   OUTRO_BG_THEMES,
 } from '../shared/outroUtils';
 import {
-  computeOutroTiming,
+  computeBookendTiming,
   computeTimelineSegments,
   getEffectiveClipSpeed,
   resolveTimelinePosition,
+  toClipTime,
 } from '../shared/timelineUtils';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -456,7 +462,7 @@ export function estimateTotalDurationSec(request: ExportRequest): number {
     request.transitionDurationSec,
     request.globalSpeed ?? 1
   ).totalDurationSec;
-  return computeOutroTiming(clipsDur, request.outro).finalTotalDurationSec;
+  return computeBookendTiming(clipsDur, request.intro, request.outro).finalTotalDurationSec;
 }
 
 export function buildAudioFadeFilter(
@@ -617,13 +623,15 @@ function buildOverlayFilterSteps(
 export function buildFfmpegArgs(
   request: ExportRequest,
   srtFilePath: string | null,
-  outroAssFilePath: string | null = null
+  outroAssFilePath: string | null = null,
+  introAssFilePath: string | null = null
 ): { args: string[]; totalDurationSec: number; width: number; height: number } {
   if (request.clips.length === 0) {
     throw new Error('ไม่มีคลิปในไทม์ไลน์สำหรับการส่งออก');
   }
 
   const activeOverlays = (request.overlays ?? []).filter((ov) => ov.enabled && Boolean(ov.path));
+  const intro = request.intro?.enabled ? request.intro : null;
   const outro = request.outro?.enabled ? request.outro : null;
 
   const outResolved = path.resolve(request.outputPath);
@@ -636,6 +644,9 @@ export function buildFfmpegArgs(
     if (path.resolve(ov.path) === outResolved) {
       throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์ภาพซ้อนต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
     }
+  }
+  if (intro?.logoPath && path.resolve(intro.logoPath) === outResolved) {
+    throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์โลโก้เปิดคลิปต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
   }
   if (outro?.logoPath && path.resolve(outro.logoPath) === outResolved) {
     throw new Error('ไม่อนุญาตให้บันทึกทับไฟล์โลโก้ปิดท้ายต้นฉบับ กรุณาเลือกชื่อไฟล์ใหม่');
@@ -654,8 +665,8 @@ export function buildFfmpegArgs(
     request.transitionDurationSec,
     globalSpeed
   );
-  const outroTiming = computeOutroTiming(clipsDurationSec, outro);
-  const finalTotalDurationSec = outroTiming.finalTotalDurationSec;
+  const bookendTiming = computeBookendTiming(clipsDurationSec, intro, outro);
+  const finalTotalDurationSec = bookendTiming.finalTotalDurationSec;
 
   const args: string[] = ['-hide_banner', '-y'];
 
@@ -692,6 +703,48 @@ export function buildFfmpegArgs(
     nextInputIdx += 1;
   }
 
+  // Optional Intro blurred first-frame input (Card mode)
+  let introBlurIndex: number | null = null;
+  const firstClip = request.clips[0];
+  if (
+    intro &&
+    bookendTiming.introEnabled &&
+    bookendTiming.introMode === 'card' &&
+    intro.backgroundStyle === 'blur-first-frame' &&
+    firstClip
+  ) {
+    if (firstClip.kind === 'image') {
+      args.push(
+        '-loop',
+        '1',
+        '-t',
+        bookendTiming.introDurationSec.toFixed(3),
+        '-i',
+        path.resolve(firstClip.path)
+      );
+    } else {
+      const safeStart = Math.max(0, firstClip.trimStartSec);
+      args.push('-ss', safeStart.toFixed(3), '-i', path.resolve(firstClip.path));
+    }
+    introBlurIndex = nextInputIdx;
+    nextInputIdx += 1;
+  }
+
+  // Optional Intro logo image input (Card mode)
+  let introLogoIndex: number | null = null;
+  if (intro?.logoPath && bookendTiming.introEnabled && bookendTiming.introMode === 'card') {
+    args.push(
+      '-loop',
+      '1',
+      '-t',
+      bookendTiming.introDurationSec.toFixed(3),
+      '-i',
+      path.resolve(intro.logoPath)
+    );
+    introLogoIndex = nextInputIdx;
+    nextInputIdx += 1;
+  }
+
   // Optional Outro blurred last-frame input
   let outroBlurIndex: number | null = null;
   const lastClip = request.clips[request.clips.length - 1];
@@ -701,7 +754,7 @@ export function buildFfmpegArgs(
         '-loop',
         '1',
         '-t',
-        outroTiming.outroDurationSec.toFixed(3),
+        bookendTiming.outroDurationSec.toFixed(3),
         '-i',
         path.resolve(lastClip.path)
       );
@@ -723,7 +776,7 @@ export function buildFfmpegArgs(
       '-loop',
       '1',
       '-t',
-      outroTiming.outroDurationSec.toFixed(3),
+      bookendTiming.outroDurationSec.toFixed(3),
       '-i',
       path.resolve(outro.logoPath)
     );
@@ -848,10 +901,77 @@ export function buildFfmpegArgs(
     filters.push(`[${preSubLabel}]fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vmain]`);
   }
 
-  // Optional CapCut-style Outro / End Credit segment appended to end of main video
+  // Optional Opening Title (Intro Overlay or Intro Card prepended before main video)
   let joinedVideoLabel = 'vmain';
-  if (outro && outroTiming.enabled) {
-    const outroDur = outroTiming.outroDurationSec;
+  if (intro && bookendTiming.introEnabled) {
+    if (bookendTiming.introMode === 'overlay') {
+      if (introAssFilePath) {
+        const escapedIntroAss = escapeFilterPath(introAssFilePath);
+        filters.push(
+          `[vmain]subtitles='${escapedIntroAss}'${fontsDirClause},fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vmain_intro]`
+        );
+        joinedVideoLabel = 'vmain_intro';
+      }
+    } else {
+      const introDur = bookendTiming.introDurationSec;
+      const introTheme =
+        INTRO_BG_THEMES[intro.backgroundStyle] ?? INTRO_BG_THEMES['clinic-emerald'];
+
+      if (introBlurIndex !== null && firstClip) {
+        if (firstClip.kind === 'image') {
+          filters.push(
+            `[${introBlurIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},boxblur=24:2,eq=brightness=-0.25:saturation=0.8,format=yuv420p,setsar=1,settb=AVTB[vintro_bg]`
+          );
+        } else {
+          filters.push(
+            `[${introBlurIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},tpad=stop_mode=clone:stop_duration=${(introDur + 1).toFixed(3)},trim=duration=${introDur.toFixed(3)},setpts=PTS-STARTPTS,boxblur=24:2,eq=brightness=-0.25:saturation=0.8,format=yuv420p,setsar=1,settb=AVTB[vintro_bg]`
+          );
+        }
+      } else {
+        filters.push(
+          `color=c=${introTheme.ffmpegColor}:s=${width}x${height}:r=${fps}:d=${introDur.toFixed(3)},vignette=angle=PI/4,format=yuv420p,setsar=1,settb=AVTB[vintro_bg]`
+        );
+      }
+
+      let introPreText = 'vintro_bg';
+      if (introLogoIndex !== null) {
+        const layout = getIntroLayoutPlan(request.aspect, request.resolution, true);
+        const logoW = Math.max(
+          48,
+          Math.round(width * Math.max(0.12, Math.min(0.4, intro.logoScale ?? 0.2)))
+        );
+        const logoMaxH = Math.max(48, Math.round(height * 0.18));
+        const logoFadeOutStart = Math.max(0.1, introDur - 0.45);
+        filters.push(
+          `[${introLogoIndex}:v]scale=${logoW}:${logoMaxH}:force_original_aspect_ratio=decrease,format=rgba,fade=t=in:st=0.05:d=0.4:alpha=1,fade=t=out:st=${logoFadeOutStart.toFixed(3)}:d=0.4:alpha=1[vintro_logo]`,
+          `[vintro_bg][vintro_logo]overlay=x=(W-w)/2:y=round(H*${layout.logoCenterYRatio.toFixed(3)}-h/2):shortest=1[vintro_with_logo]`
+        );
+        introPreText = 'vintro_with_logo';
+      }
+
+      if (introAssFilePath) {
+        const escapedIntroAss = escapeFilterPath(introAssFilePath);
+        filters.push(
+          `[${introPreText}]subtitles='${escapedIntroAss}'${fontsDirClause},fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vintro]`
+        );
+      } else {
+        filters.push(`[${introPreText}]fps=${fps},format=yuv420p,setsar=1,settb=AVTB[vintro]`);
+      }
+
+      if (bookendTiming.introTransitionSec > 0 && intro.transitionOut !== 'cut') {
+        filters.push(
+          `[vintro][vmain]xfade=transition=${intro.transitionOut}:duration=${bookendTiming.introTransitionSec.toFixed(3)}:offset=${bookendTiming.clipsStartSec.toFixed(3)},settb=AVTB[vwith_intro]`
+        );
+      } else {
+        filters.push('[vintro][vmain]concat=n=2:v=1:a=0,settb=AVTB[vwith_intro]');
+      }
+      joinedVideoLabel = 'vwith_intro';
+    }
+  }
+
+  // Optional CapCut-style Outro / End Credit segment appended to end of main video
+  if (outro && bookendTiming.outroEnabled) {
+    const outroDur = bookendTiming.outroDurationSec;
     const theme = OUTRO_BG_THEMES[outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
 
     if (outroBlurIndex !== null && lastClip) {
@@ -895,12 +1015,12 @@ export function buildFfmpegArgs(
       filters.push(`[${outroPreText}]fps=${fps},format=yuv420p,setsar=1,settb=AVTB[voutro]`);
     }
 
-    if (outroTiming.transitionSec > 0 && outro.transitionIn !== 'cut') {
+    if (bookendTiming.outroTransitionSec > 0 && outro.transitionIn !== 'cut') {
       filters.push(
-        `[vmain][voutro]xfade=transition=${outro.transitionIn}:duration=${outroTiming.transitionSec.toFixed(3)}:offset=${outroTiming.outroStartSec.toFixed(3)},settb=AVTB[vjoined]`
+        `[${joinedVideoLabel}][voutro]xfade=transition=${outro.transitionIn}:duration=${bookendTiming.outroTransitionSec.toFixed(3)}:offset=${bookendTiming.outroStartSec.toFixed(3)},settb=AVTB[vjoined]`
       );
     } else {
-      filters.push('[vmain][voutro]concat=n=2:v=1:a=0,settb=AVTB[vjoined]');
+      filters.push(`[${joinedVideoLabel}][voutro]concat=n=2:v=1:a=0,settb=AVTB[vjoined]`);
     }
     joinedVideoLabel = 'vjoined';
   }
@@ -921,9 +1041,12 @@ export function buildFfmpegArgs(
     request.fades?.clipAudioFadeInSec ?? 0,
     request.fades?.clipAudioFadeOutSec ?? 0
   );
-  const padOutroAudio = outroTiming.enabled
-    ? `,apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS`
-    : '';
+  const clipsStartMs = Math.round(bookendTiming.clipsStartSec * 1000);
+  const clipDelayFilter = clipsStartMs > 10 ? `,adelay=${clipsStartMs}|${clipsStartMs}` : '';
+  const padBookendAudio =
+    bookendTiming.outroEnabled || clipsStartMs > 10
+      ? `,apad,atrim=duration=${finalTotalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS`
+      : '';
 
   if (request.bgm?.path) {
     const vol = Math.max(0.05, Math.min(1.0, request.bgm.volume ?? 0.35));
@@ -941,7 +1064,7 @@ export function buildFfmpegArgs(
       `loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,volume=${vol.toFixed(2)}`;
 
     if (clipsHaveAudio) {
-      const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${padOutroAudio}`;
+      const origPrep = `[abase]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000${clipFadeFilter ? `,${clipFadeFilter}` : ''}${clipDelayFilter}${padBookendAudio}`;
       if (request.bgm.duckSpeech) {
         filters.push(
           `${origPrep},asplit=2[orig_sc][orig_mix]`,
@@ -961,7 +1084,7 @@ export function buildFfmpegArgs(
     }
   } else if (clipsHaveAudio) {
     const clipOnlyChain = clipFadeFilter || 'anull';
-    filters.push(`[abase]${clipOnlyChain}${padOutroAudio}[aout]`);
+    filters.push(`[abase]${clipOnlyChain}${clipDelayFilter}${padBookendAudio}[aout]`);
   }
 
   args.push('-filter_complex', filters.join(';'), '-map', '[vout]');
@@ -1000,6 +1123,7 @@ export async function renderProjectVideo(
   let tempDir: string | null = null;
   let srtFilePath: string | null = null;
   let outroAssFilePath: string | null = null;
+  let introAssFilePath: string | null = null;
 
   try {
     const ensureTempDir = async (): Promise<string> => {
@@ -1027,6 +1151,26 @@ export async function renderProjectVideo(
       }
     }
 
+    if (request.intro?.enabled) {
+      const { totalDurationSec: clipsDur } = computeTimelineSegments(
+        request.clips,
+        request.transition,
+        request.transitionDurationSec,
+        request.globalSpeed ?? 1
+      );
+      const timing = computeBookendTiming(clipsDur, request.intro, request.outro);
+      const introAssText = generateIntroAssContent(
+        request.intro,
+        request.aspect,
+        request.resolution,
+        resolveSubtitleFontName(),
+        timing.introDurationSec
+      );
+      const dir = await ensureTempDir();
+      introAssFilePath = path.join(dir, 'intro.ass');
+      await fs.writeFile(introAssFilePath, introAssText, 'utf8');
+    }
+
     if (request.outro?.enabled) {
       const outroAssText = generateOutroAssContent(
         request.outro,
@@ -1042,7 +1186,8 @@ export async function renderProjectVideo(
     const { args, totalDurationSec, width, height } = buildFfmpegArgs(
       request,
       srtFilePath,
-      outroAssFilePath
+      outroAssFilePath,
+      introAssFilePath
     );
 
     await new Promise<void>((resolve, reject) => {
@@ -1324,7 +1469,7 @@ export async function renderPreviewSnapshot(
     request.transitionDurationSec,
     request.globalSpeed ?? 1
   );
-  const outroTiming = computeOutroTiming(clipsDurationSec, request.outro);
+  const bookendTiming = computeBookendTiming(clipsDurationSec, request.intro, request.outro);
 
   const previewTier: ResolutionTier =
     request.resolution === '4k' ? '1080p' : request.resolution;
@@ -1334,11 +1479,119 @@ export async function renderPreviewSnapshot(
   const outJpg = path.join(tempDir, 'snapshot.jpg');
 
   try {
+    // If playhead is inside the Intro Card segment, render the exact Intro Card frame via FFmpeg
+    if (
+      bookendTiming.introEnabled &&
+      bookendTiming.introMode === 'card' &&
+      request.intro &&
+      request.timeSec < bookendTiming.clipsStartSec + 0.01
+    ) {
+      const localIntroSec = Math.max(
+        0.05,
+        Math.min(bookendTiming.introDurationSec - 0.05, request.timeSec)
+      );
+      const introAssPath = path.join(tempDir, 'snap_intro.ass');
+      await fs.writeFile(
+        introAssPath,
+        generateIntroAssContent(
+          request.intro,
+          request.aspect,
+          previewTier,
+          resolveSubtitleFontName(),
+          bookendTiming.introDurationSec
+        ),
+        'utf8'
+      );
+
+      const args: string[] = ['-hide_banner', '-y'];
+      const filters: string[] = [];
+      let nextIdx = 0;
+      const firstClip = request.clips[0];
+      const theme =
+        INTRO_BG_THEMES[request.intro.backgroundStyle] ?? INTRO_BG_THEMES['clinic-emerald'];
+      const snapDur = Math.max(bookendTiming.introDurationSec, localIntroSec + 0.25);
+
+      if (request.intro.backgroundStyle === 'blur-first-frame' && firstClip) {
+        if (firstClip.kind === 'image') {
+          args.push('-loop', '1', '-t', snapDur.toFixed(3), '-i', path.resolve(firstClip.path));
+          filters.push(
+            `[${nextIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=25,boxblur=24:2,eq=brightness=-0.25:saturation=0.8,format=yuv420p,setsar=1[vbg]`
+          );
+        } else {
+          args.push(
+            '-ss',
+            Math.max(0, firstClip.trimStartSec).toFixed(3),
+            '-i',
+            path.resolve(firstClip.path)
+          );
+          filters.push(
+            `[${nextIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=25,tpad=stop_mode=clone:stop_duration=${(snapDur + 1).toFixed(3)},trim=duration=${snapDur.toFixed(3)},setpts=PTS-STARTPTS,boxblur=24:2,eq=brightness=-0.25:saturation=0.8,format=yuv420p,setsar=1[vbg]`
+          );
+        }
+        nextIdx += 1;
+      } else {
+        filters.push(
+          `color=c=${theme.ffmpegColor}:s=${width}x${height}:r=25:d=${snapDur.toFixed(3)},vignette=angle=PI/4,format=yuv420p,setsar=1[vbg]`
+        );
+      }
+
+      let preText = 'vbg';
+      if (request.intro.logoPath) {
+        args.push('-loop', '1', '-t', snapDur.toFixed(3), '-i', path.resolve(request.intro.logoPath));
+        const layout = getIntroLayoutPlan(request.aspect, previewTier, true);
+        const logoW = Math.max(
+          48,
+          Math.round(width * Math.max(0.12, Math.min(0.4, request.intro.logoScale ?? 0.2)))
+        );
+        const logoMaxH = Math.max(48, Math.round(height * 0.18));
+        filters.push(
+          `[${nextIdx}:v]scale=${logoW}:${logoMaxH}:force_original_aspect_ratio=decrease,format=rgba[vlogo]`,
+          `[vbg][vlogo]overlay=x=(W-w)/2:y=round(H*${layout.logoCenterYRatio.toFixed(3)}-h/2):shortest=1[vwithlogo]`
+        );
+        preText = 'vwithlogo';
+        nextIdx += 1;
+      }
+
+      const fontsDirClause = resolveSubtitleFontsDirClause();
+      filters.push(
+        `[${preText}]subtitles='${escapeFilterPath(introAssPath)}'${fontsDirClause},format=yuv420p[vout]`
+      );
+
+      args.push(
+        '-filter_complex',
+        filters.join(';'),
+        '-map',
+        '[vout]',
+        '-ss',
+        localIntroSec.toFixed(3),
+        '-frames:v',
+        '1',
+        '-q:v',
+        '3',
+        outJpg
+      );
+
+      const res = await runProcess(ffmpegPath, args, buildFfmpegSpawnEnv());
+      if (res.code !== 0) {
+        throw new Error(`ไม่สามารถสร้างภาพตัวอย่าง Intro FFmpeg ได้: ${res.stderr.slice(-400)}`);
+      }
+      const buf = await fs.readFile(outJpg);
+      return {
+        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        width,
+        height,
+      };
+    }
+
     // If playhead is inside the CapCut-style Outro segment, render the exact Outro frame via FFmpeg
-    if (outroTiming.enabled && request.outro && request.timeSec >= outroTiming.outroStartSec - 0.01) {
+    if (
+      bookendTiming.outroEnabled &&
+      request.outro &&
+      request.timeSec >= bookendTiming.outroStartSec - 0.01
+    ) {
       const localOutroSec = Math.max(
         0.05,
-        Math.min(outroTiming.outroDurationSec - 0.05, request.timeSec - outroTiming.outroStartSec)
+        Math.min(bookendTiming.outroDurationSec - 0.05, request.timeSec - bookendTiming.outroStartSec)
       );
       const outroAssPath = path.join(tempDir, 'snap_outro.ass');
       await fs.writeFile(
@@ -1358,7 +1611,7 @@ export async function renderPreviewSnapshot(
       const lastClip = request.clips[request.clips.length - 1];
       const theme =
         OUTRO_BG_THEMES[request.outro.backgroundStyle] ?? OUTRO_BG_THEMES['clinic-emerald'];
-      const snapDur = Math.max(outroTiming.outroDurationSec, localOutroSec + 0.25);
+      const snapDur = Math.max(bookendTiming.outroDurationSec, localOutroSec + 0.25);
 
       if (request.outro.backgroundStyle === 'blur-last-frame' && lastClip) {
         if (lastClip.kind === 'image') {
@@ -1431,7 +1684,8 @@ export async function renderPreviewSnapshot(
       };
     }
 
-    const pos = resolveTimelinePosition(segments, request.timeSec);
+    const clipTimeSec = Math.max(0, toClipTime(request.timeSec, bookendTiming));
+    const pos = resolveTimelinePosition(segments, clipTimeSec);
     if (!pos) {
       throw new Error('ไม่พบตำแหน่งเวลาที่เลือกบนไทม์ไลน์');
     }
@@ -1448,8 +1702,8 @@ export async function renderPreviewSnapshot(
       (ov) =>
         ov.enabled &&
         Boolean(ov.path) &&
-        (ov.startSec === null || request.timeSec >= ov.startSec - 0.02) &&
-        (ov.endSec === null || request.timeSec <= ov.endSec + 0.02)
+        (ov.startSec === null || clipTimeSec >= ov.startSec - 0.02) &&
+        (ov.endSec === null || clipTimeSec <= ov.endSec + 0.02)
     );
     const overlayIndices: number[] = [];
     activeOverlays.forEach((ov, idx) => {
@@ -1480,11 +1734,17 @@ export async function renderPreviewSnapshot(
           .filter(
             (c) =>
               c.text.trim().length > 0 &&
-              c.startSec <= request.timeSec + 0.02 &&
-              c.endSec >= request.timeSec - 0.02
+              c.startSec <= clipTimeSec + 0.02 &&
+              c.endSec >= clipTimeSec - 0.02
           )
           .map((c) => ({ ...c, startSec: 0, endSec: 5 }))
       : [];
+
+    const showIntroOverlay =
+      bookendTiming.introEnabled &&
+      bookendTiming.introMode === 'overlay' &&
+      Boolean(request.intro) &&
+      clipTimeSec <= bookendTiming.introDurationSec + 0.02;
 
     if (activeCues.length > 0) {
       const assPath = path.join(tempDir, 'snap.ass');
@@ -1498,7 +1758,24 @@ export async function renderPreviewSnapshot(
       await fs.writeFile(assPath, assContent, 'utf8');
       const fontsDirClause = resolveSubtitleFontsDirClause();
       filters.push(
-        `[${preSubLabel}]subtitles='${escapeFilterPath(assPath)}'${fontsDirClause},format=yuv420p[vout]`
+        `[${preSubLabel}]subtitles='${escapeFilterPath(assPath)}'${fontsDirClause}[vsub]`
+      );
+      preSubLabel = 'vsub';
+    }
+
+    if (showIntroOverlay && request.intro) {
+      const introOverlayAssPath = path.join(tempDir, 'snap_intro_ov.ass');
+      const introOverlayAss = generateIntroAssContent(
+        request.intro,
+        request.aspect,
+        previewTier,
+        resolveSubtitleFontName(),
+        Math.max(bookendTiming.introDurationSec, 3)
+      );
+      await fs.writeFile(introOverlayAssPath, introOverlayAss, 'utf8');
+      const fontsDirClause = resolveSubtitleFontsDirClause();
+      filters.push(
+        `[${preSubLabel}]subtitles='${escapeFilterPath(introOverlayAssPath)}'${fontsDirClause},format=yuv420p[vout]`
       );
     } else {
       filters.push(`[${preSubLabel}]format=yuv420p[vout]`);
