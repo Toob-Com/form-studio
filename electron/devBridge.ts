@@ -823,8 +823,23 @@ export function createDevApiMiddleware(
         }
 
         const lease = await usageGuard.acquire(userKey, 'tts');
+        const abortController = new AbortController();
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            abortController.abort();
+          }
+        };
+        res.on('close', onClientClose);
         try {
-          const generated = await aiService.synthesizeSpeech(body, uploadDir);
+          const generated = await aiService.synthesizeSpeech(
+            body,
+            uploadDir,
+            undefined,
+            abortController.signal
+          );
+          if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+            return;
+          }
           uploadedMedia.set(generated.id, generated.path);
           const remaining = await lease.commitUsage();
           await usageGuard.saveCache({
@@ -844,6 +859,7 @@ export function createDevApiMiddleware(
             quotaLimit: lease.limit,
           });
         } finally {
+          res.off('close', onClientClose);
           lease.release();
         }
         return;

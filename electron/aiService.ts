@@ -664,7 +664,8 @@ export class AiService {
   async synthesizeSpeech(
     request: AiSynthesizeSpeechRequest,
     outputDir: string,
-    fileId?: string
+    fileId?: string,
+    signal?: AbortSignal
   ): Promise<{
     id: string;
     path: string;
@@ -688,25 +689,59 @@ export class AiService {
 
     let interaction: GoogleGenAIInteraction | null = null;
     let lastError: unknown;
+    const perAttemptTimeoutMs = 45_000;
 
     for (const model of candidates) {
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (signal?.aborted) {
+          throw new Error('ยกเลิกการสังเคราะห์เสียงพากย์แล้ว');
+        }
+        const attemptController = new AbortController();
+        let timedOut = false;
+        const onOuterAbort = () => attemptController.abort();
+        signal?.addEventListener('abort', onOuterAbort, { once: true });
+        const timer = setTimeout(() => {
+          timedOut = true;
+          attemptController.abort();
+        }, perAttemptTimeoutMs);
+
         try {
           const payload = buildTtsInteractionPayload(request, model);
-          interaction = await client.interactions.create({
-            ...payload,
-            store: false,
-            stream: false,
-          });
+          interaction = await client.interactions.create(
+            {
+              ...payload,
+              store: false,
+              stream: false,
+            },
+            {
+              signal: attemptController.signal,
+              timeout: perAttemptTimeoutMs,
+            }
+          );
           break;
         } catch (err) {
+          if (signal?.aborted) {
+            throw new Error('ยกเลิกการสังเคราะห์เสียงพากย์แล้ว');
+          }
+          if (timedOut) {
+            lastError = new Error(
+              'การสังเคราะห์เสียงพากย์ใช้เวลานานเกินกำหนด กรุณาลองใหม่หรือเปลี่ยนเป็นรุ่น Flash Lite TTS'
+            );
+            // Try fallback model on timeout instead of retrying same slow model twice
+            break;
+          }
           lastError = err;
           const msg = (err as Error)?.message ?? String(err);
-          const isTransient = /\b(429|503|504|unavailable|high demand|overloaded)\b/i.test(msg);
+          const isTransient = /\b(429|503|504|unavailable|high demand|overloaded|timeout)\b/i.test(
+            msg
+          );
           if (!isTransient) throw err;
           if (attempt === 0) {
             await new Promise((r) => setTimeout(r, 700));
           }
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onOuterAbort);
         }
       }
       if (interaction) break;

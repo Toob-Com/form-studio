@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   GeneratedAudioResult,
   TtsModelId,
@@ -95,10 +95,31 @@ export const VoiceoverPanel: React.FC = () => {
   const [goalHint, setGoalHint] = useState('');
 
   const [generating, setGenerating] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [suggesting, setSuggesting] = useState(false);
   const [transcribingVoId, setTranscribingVoId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [draftResult, setDraftResult] = useState<GeneratedAudioResult | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const scriptInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!generating) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [generating]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const activeText = (speechText.trim() || script).trim();
   const charCount = activeText.length;
@@ -156,28 +177,44 @@ export const VoiceoverPanel: React.FC = () => {
     }
   };
 
+  const handleCancelSynthesize = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setGenerating(false);
+    setGlobalNotice('ยกเลิกการสังเคราะห์เสียงพากย์แล้ว');
+  };
+
   const handleSynthesize = async () => {
     if (!activeText) {
-      setError('กรุณาพิมพ์บทพากย์ก่อนสังเคราะห์เสียง');
+      setError('กรุณาพิมพ์บทพากย์ หรือกดปุ่ม "✨ ให้ AI ร่างบทจากคลิป" ด้านบนก่อนสังเคราะห์เสียง');
+      scriptInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scriptInputRef.current?.focus();
       return;
     }
     if (!aiSettings?.hasApiKey) {
       setError('กรุณาตั้งค่า Gemini API Key ที่ปุ่ม "ตั้งค่า AI" ด้านบนก่อน');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setError('');
     setGenerating(true);
     try {
-      const res = await backend.synthesizeSpeech({
-        script: script.trim() || activeText,
-        speechText: speechText.trim() || undefined,
-        speakerMode,
-        voice,
-        voiceB: speakerMode === 'dialogue' ? voiceB : undefined,
-        style: style.trim() || undefined,
-        language,
-        model,
-      });
+      const res = await backend.synthesizeSpeech(
+        {
+          script: script.trim() || activeText,
+          speechText: speechText.trim() || undefined,
+          speakerMode,
+          voice,
+          voiceB: speakerMode === 'dialogue' ? voiceB : undefined,
+          style: style.trim() || undefined,
+          language,
+          model,
+        },
+        { signal: controller.signal, timeoutMs: 65_000 }
+      );
+      if (controller.signal.aborted) return;
       setDraftResult(res);
       setGlobalNotice(
         res.cached
@@ -185,8 +222,15 @@ export const VoiceoverPanel: React.FC = () => {
           : `สังเคราะห์เสียงพากย์เสร็จแล้ว (${res.durationSec.toFixed(1)}s) ลองฟังก่อนกดวางลงไทม์ไลน์ได้เลย`
       );
     } catch (err) {
-      setError((err as Error).message);
+      if (controller.signal.aborted) {
+        setError('');
+      } else {
+        setError((err as Error).message);
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setGenerating(false);
     }
   };
@@ -301,6 +345,7 @@ export const VoiceoverPanel: React.FC = () => {
             </span>
           </div>
           <textarea
+            ref={scriptInputRef}
             id="vo-script-input"
             rows={4}
             maxLength={2500}
@@ -484,14 +529,34 @@ export const VoiceoverPanel: React.FC = () => {
           />
         </div>
 
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={generating || !hasBackend || !activeText}
-          onClick={() => void handleSynthesize()}
-        >
-          {generating ? 'กำลังสังเคราะห์เสียงพากย์...' : '🎙️ สังเคราะห์เสียงพากย์'}
-        </button>
+        {!activeText && !generating && (
+          <p className="muted-text" style={{ fontSize: '0.76rem' }}>
+            💡 ยังไม่ได้ใส่บทพากย์ — พิมพ์ข้อความในช่องด้านบน หรือกด &quot;✨ ให้ AI ร่างบทจากคลิป&quot;
+          </p>
+        )}
+
+        <div className="inline-row">
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ flex: 1 }}
+            disabled={generating || !hasBackend}
+            onClick={() => void handleSynthesize()}
+          >
+            {generating
+              ? `กำลังสังเคราะห์เสียงพากย์... (${elapsedSec}s)`
+              : '🎙️ สังเคราะห์เสียงพากย์'}
+          </button>
+          {generating && (
+            <button
+              type="button"
+              className="btn-sm btn-danger"
+              onClick={handleCancelSynthesize}
+            >
+              ✕ ยกเลิก
+            </button>
+          )}
+        </div>
 
         {error && (
           <div className="error-box" role="alert">

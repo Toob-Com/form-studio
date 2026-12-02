@@ -227,15 +227,47 @@ export async function askAiCopilot(payload: {
 }
 
 export async function synthesizeSpeech(
-  request: AiSynthesizeSpeechRequest
+  request: AiSynthesizeSpeechRequest,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<GeneratedAudioResult> {
   if (window.ttmApi) return window.ttmApi.synthesizeSpeech(request);
   if (hasWebApi()) {
-    return apiJson<GeneratedAudioResult>('/api/ai/synthesize-speech', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
-    });
+    const timeoutMs = options?.timeoutMs ?? 65_000;
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        throw new Error('ยกเลิกการสังเคราะห์เสียงพากย์แล้ว');
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      return await apiJson<GeneratedAudioResult>('/api/ai/synthesize-speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (options?.signal?.aborted) {
+        throw new Error('ยกเลิกการสังเคราะห์เสียงพากย์แล้ว');
+      }
+      if (timedOut) {
+        throw new Error(
+          'การสังเคราะห์เสียงพากย์ใช้เวลานานเกินกำหนด กรุณาลองใหม่หรือเปลี่ยนเป็นรุ่น Flash Lite TTS'
+        );
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
   }
   throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
 }

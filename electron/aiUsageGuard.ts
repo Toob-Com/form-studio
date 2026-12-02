@@ -54,7 +54,7 @@ export class AiUsageGuard {
   private readonly ttsHourlyLimit: number;
   private readonly musicHourlyLimit: number;
   private readonly windowMs: number;
-  private readonly inflight = new Set<string>();
+  private readonly inflight = new Map<string, number>();
 
   constructor(options: AiUsageGuardOptions) {
     this.statePath = path.join(options.workDir, 'ai-usage-state.json');
@@ -154,7 +154,10 @@ export class AiUsageGuard {
     release: () => void;
   }> {
     const lockKey = `${userKey}:${feature}`;
-    if (this.inflight.has(lockKey)) {
+    const staleLockMs = feature === 'tts' ? 90_000 : 180_000;
+    const existingTs = this.inflight.get(lockKey);
+    const nowTs = Date.now();
+    if (existingTs !== undefined && nowTs - existingTs < staleLockMs) {
       throw new AiQuotaError(
         feature === 'tts'
           ? 'กำลังสังเคราะห์เสียงพากย์อยู่ กรุณารอให้เสร็จก่อนกดสร้างใหม่'
@@ -171,12 +174,15 @@ export class AiUsageGuard {
       );
     }
 
-    this.inflight.add(lockKey);
+    const lockTs = Date.now();
+    this.inflight.set(lockKey, lockTs);
     let released = false;
     const release = () => {
       if (!released) {
         released = true;
-        this.inflight.delete(lockKey);
+        if (this.inflight.get(lockKey) === lockTs) {
+          this.inflight.delete(lockKey);
+        }
       }
     };
 
