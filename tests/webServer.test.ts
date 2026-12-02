@@ -654,4 +654,135 @@ describe('multi-worker Plesk Passenger persistence (upload + export status + dow
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
   }, 30000);
+
+  it('runs AI music generation as multi-worker background job (Worker A start -> Worker B poll & stream) and serves content-hash cache hit', async () => {
+    const sharedWorkDir = await fs.mkdtemp(path.join(os.tmpdir(), 'form-studio-ai-music-'));
+    const projectRoot = path.resolve(__dirname, '..');
+    const { ffmpegPath } = getBinaryPaths();
+
+    let generateCalls = 0;
+    const mockAiService = {
+      generateMusicTrack: async (
+        _request: unknown,
+        outputDir: string
+      ) => {
+        generateCalls += 1;
+        await fs.mkdir(outputDir, { recursive: true });
+        const id = `gen-bgm-mock-${generateCalls}`;
+        const outPath = path.join(outputDir, `${id}.mp3`);
+        const gen = spawnSync(ffmpegPath, [
+          '-hide_banner',
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:duration=1',
+          '-c:a',
+          'libmp3lame',
+          outPath,
+        ]);
+        if (gen.status !== 0) {
+          throw new Error('Failed to generate mock MP3');
+        }
+        return {
+          id,
+          path: outPath,
+          name: `AI Music ${generateCalls}.mp3`,
+          mediaUrl: `/api/media/audio/${id}`,
+          durationSec: 1.0,
+          mimeType: 'audio/mpeg',
+          cached: false,
+          model: 'lyria-3.5',
+        };
+      },
+    };
+
+    const workerA = createWebAppServer(projectRoot, {
+      authService: new AuthService({ authRequired: false }),
+      workDir: sharedWorkDir,
+      aiService: mockAiService as never,
+    });
+    const workerB = createWebAppServer(projectRoot, {
+      authService: new AuthService({ authRequired: false }),
+      workDir: sharedWorkDir,
+      aiService: mockAiService as never,
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => workerA.listen(0, '127.0.0.1', () => r())),
+      new Promise<void>((r) => workerB.listen(0, '127.0.0.1', () => r())),
+    ]);
+
+    const urlA = `http://127.0.0.1:${(workerA.address() as AddressInfo).port}`;
+    const urlB = `http://127.0.0.1:${(workerB.address() as AddressInfo).port}`;
+
+    try {
+      const musicPayload = {
+        prompt: 'Relaxing Thai herbal spa acoustic guitar instrumental',
+        instrumental: true,
+        targetDurationSec: 30,
+      };
+
+      // 1. Start music job on Worker A
+      const startRes = await fetch(`${urlA}/api/ai/music/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(musicPayload),
+      });
+      expect(startRes.status).toBe(200);
+      const startBody = (await startRes.json()) as { jobId: string; status: string };
+      expect(startBody.jobId).toBeTruthy();
+
+      // 2. Poll job status exclusively on Worker B until done
+      let finalStatus: {
+        status: string;
+        result?: { mediaUrl: string; cached: boolean; durationSec: number };
+        error?: string;
+      } | null = null;
+      for (let i = 0; i < 40; i++) {
+        const statusRes = await fetch(`${urlB}/api/ai/music/status/${startBody.jobId}`);
+        expect(statusRes.status).toBe(200);
+        const body = (await statusRes.json()) as {
+          status: string;
+          result?: { mediaUrl: string; cached: boolean; durationSec: number };
+          error?: string;
+        };
+        if (body.status === 'done' || body.status === 'error') {
+          finalStatus = body;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(finalStatus?.status).toBe('done');
+      expect(finalStatus?.result?.mediaUrl).toContain('/api/media/stream/');
+      expect(generateCalls).toBe(1);
+
+      // 3. Stream generated MP3 from Worker B
+      const streamRes = await fetch(`${urlB}${finalStatus!.result!.mediaUrl}`);
+      expect(streamRes.status).toBe(200);
+      expect(streamRes.headers.get('content-type')).toBe('audio/mpeg');
+      expect((await streamRes.arrayBuffer()).byteLength).toBeGreaterThan(500);
+
+      // 4. Re-request identical prompt on Worker B -> immediate cache hit without calling Lyria again
+      const cachedRes = await fetch(`${urlB}/api/ai/music/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(musicPayload),
+      });
+      expect(cachedRes.status).toBe(200);
+      const cachedBody = (await cachedRes.json()) as {
+        status: string;
+        result?: { cached: boolean; mediaUrl: string };
+      };
+      expect(cachedBody.status).toBe('done');
+      expect(cachedBody.result?.cached).toBe(true);
+      expect(generateCalls).toBe(1);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => workerA.close(() => r())),
+        new Promise<void>((r) => workerB.close(() => r())),
+      ]);
+      await fs.rm(sharedWorkDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 30000);
 });

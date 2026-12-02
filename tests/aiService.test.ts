@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AiEditPlan, TimelineClip } from '../shared/types';
 import {
+  buildMusicPrompt,
   buildTtsInteractionPayload,
   ensureWavBuffer,
   normalizePlanToClips,
@@ -219,5 +220,27 @@ describe('aiService plan normalization', () => {
 
     // Healthcare advertising guardrail present in script suggestion prompt
     expect(VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION).toContain('รักษาหายขาด');
+  });
+
+  it('builds Lyria 3.5 music prompts with instrumental steering, BPM hint, and duration clamping', () => {
+    const instrumentalPrompt = buildMusicPrompt({
+      prompt: 'Warm Thai spa acoustic guitar and gentle flute',
+      instrumental: true,
+      targetDurationSec: 30,
+      bpmHint: 78,
+    });
+    expect(instrumentalPrompt).toContain('Warm Thai spa acoustic guitar and gentle flute');
+    expect(instrumentalPrompt.toLowerCase()).toContain('completely instrumental');
+    expect(instrumentalPrompt.toLowerCase()).toContain('no vocals');
+    expect(instrumentalPrompt).toContain('78 BPM');
+    expect(instrumentalPrompt).toContain('30 seconds');
+
+    const clampedPrompt = buildMusicPrompt({
+      prompt: 'Upbeat wellness clinic background music',
+      instrumental: false,
+      targetDurationSec: 500, // should clamp to 180
+    });
+    expect(clampedPrompt.toLowerCase()).not.toContain('no vocals');
+    expect(clampedPrompt).toContain('180 seconds');
   });
 });

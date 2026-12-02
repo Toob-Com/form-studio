@@ -8,7 +8,9 @@ dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env'), override: tru
 dotenv.config({ path: path.resolve(process.cwd(), '.env'), override: true });
 import type {
   AiAnalyzeMusicRequest,
+  AiGenerateMusicRequest,
   AiGeneratePlanRequest,
+  AiSuggestMusicPromptRequest,
   AiSuggestVoiceoverRequest,
   AiSynthesizeSpeechRequest,
   AiTranscribeAudioFileRequest,
@@ -290,6 +292,21 @@ function setupIpc(settingsStore: SettingsStore, aiService: AiService): void {
 
   ipcMain.handle('ai:transcribe-audio', (_event, request: AiTranscribeAudioFileRequest) =>
     aiService.transcribeAudioFile(request)
+  );
+
+  ipcMain.handle('ai:generate-music', async (_event, request: AiGenerateMusicRequest) => {
+    const outDir = path.join(app.getPath('userData'), 'generated-audio');
+    const generated = await aiService.generateMusicTrack(request, outDir);
+    registerAllowedPath(generated.path);
+    return {
+      ...generated,
+      mediaUrl: buildMediaUrl(generated.path),
+      cached: false,
+    };
+  });
+
+  ipcMain.handle('ai:suggest-music', (_event, request: AiSuggestMusicPromptRequest) =>
+    aiService.suggestMusicPrompt(request)
   );
 
   ipcMain.handle('project:save', async (_event, data: SavedProjectData) => {

@@ -7,7 +7,9 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import type {
   AiAnalyzeMusicRequest,
+  AiGenerateMusicRequest,
   AiGeneratePlanRequest,
+  AiSuggestMusicPromptRequest,
   AiSuggestVoiceoverRequest,
   AiSynthesizeSpeechRequest,
   AiTranscribeAudioFileRequest,
@@ -18,6 +20,7 @@ import type {
   GeminiModelId,
   ImageOverlay,
   MediaAsset,
+  MusicJobStatusResponse,
   PreviewSnapshotRequest,
   SavedProjectData,
   TimelineClip,
@@ -60,6 +63,7 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
 export interface WebApiBridgeOptions {
   isProductionServer?: boolean;
   authService?: AuthService;
+  aiService?: AiService;
   workDir?: string;
 }
 
@@ -254,6 +258,7 @@ export function createDevApiMiddleware(
       : path.join(os.tmpdir(), 'thai-edit-web-bridge');
   const uploadDir = path.join(workDir, 'uploads');
   const exportDir = path.join(workDir, 'exports');
+  const musicJobDir = path.join(workDir, 'music-jobs');
 
   const maxUploadMb = Math.max(20, Number(process.env.MAX_UPLOAD_MB) || 500);
   const maxUploadBytes = maxUploadMb * 1024 * 1024;
@@ -261,7 +266,7 @@ export function createDevApiMiddleware(
   const ttlMs = ttlHours * 60 * 60 * 1000;
 
   const settingsStore = new SettingsStore(getDevUserDataDir(workDir, isProd));
-  const aiService = new AiService(settingsStore);
+  const aiService = options.aiService ?? new AiService(settingsStore);
   const authService = options.authService ?? new AuthService(buildAuthConfigFromEnv(isProd));
   const usageGuard = new AiUsageGuard({ workDir });
 
@@ -275,6 +280,39 @@ export function createDevApiMiddleware(
   const uploadedMedia = new Map<string, string>();
   const exportFiles = new Map<string, { filePath: string; fileName: string; createdAt: number }>();
   const exportJobs = new Map<string, ExportJobState>();
+  const musicJobs = new Map<string, MusicJobStatusResponse>();
+
+  const getMusicJobFilePath = (jobId: string): string | null => {
+    if (!SAFE_ID_RE.test(jobId)) return null;
+    const candidate = path.join(musicJobDir, `${jobId}.job.json`);
+    return isPathInsideDir(candidate, musicJobDir) ? candidate : null;
+  };
+
+  const persistMusicJob = async (job: MusicJobStatusResponse): Promise<void> => {
+    const file = getMusicJobFilePath(job.jobId);
+    if (!file) return;
+    const payload = JSON.stringify(job);
+    const tmpFile = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fsp.mkdir(musicJobDir, { recursive: true });
+      await fsp.writeFile(tmpFile, payload, 'utf8');
+      await fsp.rename(tmpFile, file);
+    } catch {
+      await fsp.unlink(tmpFile).catch(() => {});
+      await fsp.writeFile(file, payload, 'utf8').catch(() => {});
+    }
+  };
+
+  const readPersistedMusicJob = async (jobId: string): Promise<MusicJobStatusResponse | null> => {
+    const file = getMusicJobFilePath(jobId);
+    if (!file) return null;
+    try {
+      const raw = await fsp.readFile(file, 'utf8');
+      return JSON.parse(raw) as MusicJobStatusResponse;
+    } catch {
+      return null;
+    }
+  };
 
   const getJobFilePath = (jobId: string): string | null => {
     if (!SAFE_ID_RE.test(jobId)) return null;
@@ -828,6 +866,143 @@ export function createDevApiMiddleware(
           audioPath: assertServerAllowedPath(body.audioPath, 'เสียงพากย์'),
         });
         sendJson(res, 200, cues);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai/suggest-music') {
+        const body = await readJsonBody<AiSuggestMusicPromptRequest>(req);
+        const prompt = await aiService.suggestMusicPrompt({
+          ...body,
+          clips: mapClipPathsToServer(body.clips),
+        });
+        sendJson(res, 200, { prompt });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai/music/start') {
+        const body = await readJsonBody<AiGenerateMusicRequest>(req);
+        if (!body.prompt?.trim()) {
+          throw new HttpError(400, 'กรุณาอธิบายสไตล์เพลงที่ต้องการก่อนกดสร้างเพลง');
+        }
+        const user = authService.getUserFromRequest(req);
+        const userKey = user?.id || user?.email || req.socket.remoteAddress || 'local';
+        const cacheKey = computeAudioCacheKey('music', {
+          prompt: body.prompt.trim(),
+          instrumental: Boolean(body.instrumental),
+          targetDurationSec: body.targetDurationSec ?? 0,
+          bpmHint: body.bpmHint ?? 0,
+        });
+
+        const jobId = crypto.randomUUID();
+        const cached = await usageGuard.lookupCache(cacheKey);
+        if (cached) {
+          uploadedMedia.set(cached.fileId, cached.filePath);
+          const quota = await usageGuard.getQuotaStatus(userKey, 'music');
+          const doneJob: MusicJobStatusResponse = {
+            jobId,
+            status: 'done',
+            message: 'ดึงเพลงจากแคชเรียบร้อยแล้ว',
+            result: {
+              id: cached.fileId,
+              path: cached.filePath,
+              name: cached.name,
+              mediaUrl: `/api/media/stream/${cached.fileId}`,
+              durationSec: cached.durationSec,
+              mimeType: cached.mimeType,
+              cached: true,
+              quotaRemaining: quota.remaining,
+              quotaLimit: quota.limit,
+            },
+          };
+          musicJobs.set(jobId, doneJob);
+          await persistMusicJob(doneJob);
+          sendJson(res, 200, doneJob);
+          return;
+        }
+
+        const lease = await usageGuard.acquire(userKey, 'music');
+        const initialJob: MusicJobStatusResponse = {
+          jobId,
+          status: 'running',
+          message: 'กำลังสังเคราะห์เพลงประกอบด้วย Lyria 3.5...',
+        };
+        musicJobs.set(jobId, initialJob);
+        await persistMusicJob(initialJob);
+
+        // Return immediately so Plesk reverse proxy never times out while Lyria generates
+        sendJson(res, 200, initialJob);
+
+        void (async () => {
+          try {
+            const generated = await aiService.generateMusicTrack(body, uploadDir);
+            uploadedMedia.set(generated.id, generated.path);
+            const remaining = await lease.commitUsage();
+            await usageGuard.saveCache({
+              cacheKey,
+              fileId: generated.id,
+              filePath: generated.path,
+              name: generated.name,
+              durationSec: generated.durationSec,
+              mimeType: generated.mimeType,
+              createdAt: Date.now(),
+            });
+            const current = musicJobs.get(jobId);
+            if (current?.status === 'cancelled') return;
+            const finished: MusicJobStatusResponse = {
+              jobId,
+              status: 'done',
+              message: 'สังเคราะห์เพลงประกอบเสร็จสมบูรณ์',
+              result: {
+                ...generated,
+                mediaUrl: `/api/media/stream/${generated.id}`,
+                cached: false,
+                quotaRemaining: remaining,
+                quotaLimit: lease.limit,
+              },
+            };
+            musicJobs.set(jobId, finished);
+            await persistMusicJob(finished);
+          } catch (err) {
+            const current = musicJobs.get(jobId);
+            if (current?.status === 'cancelled') return;
+            const failed: MusicJobStatusResponse = {
+              jobId,
+              status: 'error',
+              error: (err as Error).message,
+            };
+            musicJobs.set(jobId, failed);
+            await persistMusicJob(failed);
+          } finally {
+            lease.release();
+          }
+        })();
+        return;
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/ai/music/status/')) {
+        const jobId = pathname.slice('/api/ai/music/status/'.length);
+        const job = musicJobs.get(jobId) ?? (await readPersistedMusicJob(jobId));
+        if (!job) {
+          sendJson(res, 404, { error: 'Music generation job not found' });
+          return;
+        }
+        sendJson(res, 200, job);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ai/music/cancel/')) {
+        const jobId = pathname.slice('/api/ai/music/cancel/'.length);
+        const existing = musicJobs.get(jobId) ?? (await readPersistedMusicJob(jobId));
+        if (existing && existing.status === 'running') {
+          const cancelled: MusicJobStatusResponse = {
+            ...existing,
+            status: 'cancelled',
+            message: 'ยกเลิกการสร้างเพลงแล้ว',
+          };
+          musicJobs.set(jobId, cancelled);
+          await persistMusicJob(cancelled);
+        }
+        sendJson(res, 200, { ok: true });
         return;
       }
 

@@ -10,8 +10,10 @@ import { z } from 'zod';
 import type {
   AiAnalyzeMusicRequest,
   AiEditPlan,
+  AiGenerateMusicRequest,
   AiGeneratePlanRequest,
   AiMusicAnalysis,
+  AiSuggestMusicPromptRequest,
   AiSuggestVoiceoverRequest,
   AiSynthesizeSpeechRequest,
   AiTranscribeAudioFileRequest,
@@ -882,6 +884,131 @@ export class AiService {
         };
       });
   }
+
+  async generateMusicTrack(
+    request: AiGenerateMusicRequest,
+    outputDir: string,
+    fileId?: string
+  ): Promise<{
+    id: string;
+    path: string;
+    name: string;
+    durationSec: number;
+    mimeType: string;
+  }> {
+    const prompt = buildMusicPrompt(request);
+    if (!request.prompt.trim()) {
+      throw new Error('กรุณาอธิบายสไตล์เพลงที่ต้องการก่อนกดสร้างเพลง');
+    }
+
+    const client = await this.getBetaClient();
+    let interaction: GoogleGenAIInteraction;
+    try {
+      interaction = await client.interactions.create({
+        model: 'lyria-3.5',
+        input: prompt,
+        response_format: { type: 'audio' },
+        store: false,
+        stream: false,
+      });
+    } catch (err) {
+      const msg = (err as Error)?.message ?? String(err);
+      if (/limit:\s*0|free tier/i.test(msg)) {
+        throw new Error(
+          'โมเดลสร้างเพลง Lyria 3.5 ต้องใช้ Gemini API Key ระดับ Paid Tier (Free Tier ไม่รองรับ) กรุณาเปิด Billing ที่ Google AI Studio แล้วลองใหม่'
+        );
+      }
+      throw err;
+    }
+
+    const outputAudio = interaction.output_audio;
+    if (!outputAudio?.data) {
+      throw new Error('Lyria 3.5 ไม่ได้ส่งไฟล์เพลงกลับมา กรุณาลองใหม่อีกครั้ง');
+    }
+
+    const mime = (outputAudio.mime_type || 'audio/mpeg').toLowerCase();
+    const rawBytes = Buffer.from(outputAudio.data, 'base64');
+    const isWav = mime.includes('wav') || mime.includes('l16') || mime.includes('pcm');
+    const finalBytes = isWav ? ensureWavBuffer(rawBytes, mime) : rawBytes;
+    const ext = isWav ? '.wav' : '.mp3';
+    const finalMime = isWav ? 'audio/wav' : 'audio/mpeg';
+
+    const id = fileId || `gen-bgm-${crypto.randomUUID()}`;
+    await fs.mkdir(outputDir, { recursive: true });
+    const savedPath = path.join(outputDir, `${id}${ext}`);
+    await fs.writeFile(savedPath, finalBytes);
+
+    const probed = await probeAudioFile(savedPath);
+    if (!probed.hasAudioStream) {
+      await fs.unlink(savedPath).catch(() => {});
+      throw new Error('ไฟล์เพลงที่สังเคราะห์ไม่สามารถถอดรหัสได้ กรุณาลองใหม่');
+    }
+
+    const label = (request.styleLabel || request.prompt).trim().replace(/\s+/g, ' ').slice(0, 28);
+    const name = label ? `AI BGM: ${label}${ext}` : `${id}${ext}`;
+
+    return {
+      id,
+      path: savedPath,
+      name,
+      durationSec: probed.durationSec,
+      mimeType: finalMime,
+    };
+  }
+
+  async suggestMusicPrompt(request: AiSuggestMusicPromptRequest): Promise<string> {
+    const client = await this.getClient();
+    const clipSummary =
+      request.clips.length > 0
+        ? request.clips
+            .slice(0, 8)
+            .map((c, idx) => `#${idx + 1} ${c.name} (${c.kind}, ${c.durationSec.toFixed(1)}s)`)
+            .join(', ')
+        : 'ยังไม่มีคลิปในไทม์ไลน์';
+    const subSummary =
+      request.subtitles.length > 0
+        ? request.subtitles
+            .slice(0, 6)
+            .map((s) => s.text)
+            .join(' | ')
+        : '';
+
+    const interaction = await this.createWithRetryAndFallback(client, request.model, (model) => ({
+      model,
+      system_instruction:
+        'คุณคือผู้กำกับดนตรี (Music Director) ช่วยเขียนพรอมต์สั้นๆ 1–2 ประโยคสำหรับโมเดลสร้างเพลง Lyria 3.5 ระบุอารมณ์ เครื่องดนตรี และจังหวะ BPM ให้เหมาะกับวิดีโอ ตอบเฉพาะตัวพรอมต์ภาษาอังกฤษเท่านั้น ไม่มีคำอธิบายอื่น',
+      input: [
+        `คลิปในไทม์ไลน์: ${clipSummary}`,
+        subSummary ? `ข้อความซับไตเติล: ${subSummary}` : '',
+        request.goal?.trim() ? `เป้าหมาย/อารมณ์ที่ต้องการ: ${request.goal.trim()}` : '',
+        'เขียนพรอมต์สำหรับสร้างเพลงประกอบวิดีโอ (BGM) ที่ไพเราะและเข้ากับคลิปนี้',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      generation_config: {
+        thinking_level: 'low',
+        max_output_tokens: 512,
+      },
+      store: false,
+    }));
+
+    return (interaction.output_text ?? '').trim();
+  }
+}
+
+export function buildMusicPrompt(request: AiGenerateMusicRequest): string {
+  const parts: string[] = [request.prompt.trim()];
+  if (request.targetDurationSec && request.targetDurationSec > 0) {
+    const dur = Math.max(15, Math.min(180, Math.round(request.targetDurationSec)));
+    parts.push(`Target length approximately ${dur} seconds.`);
+  }
+  if (request.bpmHint && request.bpmHint >= 40 && request.bpmHint <= 200) {
+    parts.push(`Tempo around ${Math.round(request.bpmHint)} BPM.`);
+  }
+  if (request.instrumental) {
+    parts.push('Completely instrumental background music, no vocals, no singing, no spoken words.');
+  }
+  return parts.filter(Boolean).join(' ');
 }
 
 export const VOICEOVER_SCRIPT_SYSTEM_INSTRUCTION =

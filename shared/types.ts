@@ -379,6 +379,29 @@ export interface GeneratedAudioResult {
   quotaLimit?: number;
 }
 
+export interface AiGenerateMusicRequest {
+  prompt: string;
+  instrumental: boolean;
+  targetDurationSec?: number; // 0 or undefined = auto
+  bpmHint?: number;
+  styleLabel?: string;
+}
+
+export interface AiSuggestMusicPromptRequest {
+  clips: TimelineClip[];
+  subtitles: SubtitleCue[];
+  goal?: string;
+  model: GeminiModelId;
+}
+
+export interface MusicJobStatusResponse {
+  jobId: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  message?: string;
+  result?: GeneratedAudioResult;
+  error?: string;
+}
+
 export interface AiSettings {
   hasApiKey: boolean;
   maskedApiKey: string;

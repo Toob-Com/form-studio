@@ -17,6 +17,7 @@ import type {
   EncodePreset,
   FitMode,
   GeminiModelId,
+  GeneratedAudioResult,
   ImageOverlay,
   IntroOptions,
   IntroTemplateId,
@@ -304,6 +305,7 @@ interface ProjectContextValue {
   removeOverlay: (id: string) => void;
   pickBgmFile: () => Promise<void>;
   setBgmFromBrowserFile: (file: File) => Promise<void>;
+  setBgmFromGeneratedAudio: (result: GeneratedAudioResult) => void;
   refreshAiSettings: () => Promise<void>;
   saveAiSettings: (input: { apiKey?: string; defaultModel?: GeminiModelId }) => Promise<AiSettings | null>;
   saveProject: () => Promise<void>;
@@ -1158,6 +1160,29 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [commit]
   );
 
+  const setBgmFromGeneratedAudio = useCallback(
+    (result: GeneratedAudioResult) => {
+      setMusicAnalysis(null);
+      commit((p) => ({
+        ...p,
+        bgm: {
+          path: result.path,
+          name: result.name,
+          mediaUrl: result.mediaUrl,
+          durationSec: result.durationSec,
+          startSec: 0,
+          volume: 0.35,
+          duckSpeech: true,
+          loop: true,
+          fadeInSec: 1.0,
+          fadeOutSec: 2.0,
+        },
+      }));
+      setGlobalNotice(`ตั้งเพลง AI "${result.name}" เป็นเพลงประกอบ (BGM) แล้ว`);
+    },
+    [commit]
+  );
+
   const updateFades = useCallback(
     (patch: Partial<ProjectFadeOptions>) => {
       commit(
@@ -1729,6 +1754,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         removeOverlay,
         pickBgmFile,
         setBgmFromBrowserFile,
+        setBgmFromGeneratedAudio,
         refreshAiSettings,
         saveAiSettings,
         saveProject,

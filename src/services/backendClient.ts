@@ -1,9 +1,11 @@
 import type {
   AiAnalyzeMusicRequest,
   AiEditPlan,
+  AiGenerateMusicRequest,
   AiGeneratePlanRequest,
   AiMusicAnalysis,
   AiSettings,
+  AiSuggestMusicPromptRequest,
   AiSuggestVoiceoverRequest,
   AiSynthesizeSpeechRequest,
   AiTranscribeAudioFileRequest,
@@ -16,6 +18,7 @@ import type {
   GeminiModelId,
   GeneratedAudioResult,
   MediaAsset,
+  MusicJobStatusResponse,
   PreviewSnapshotRequest,
   SavedProjectData,
   SubtitleCue,
@@ -264,6 +267,74 @@ export async function transcribeAudioFile(
     });
   }
   throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+}
+
+export async function suggestMusicPrompt(
+  request: AiSuggestMusicPromptRequest
+): Promise<string> {
+  if (window.ttmApi) return window.ttmApi.suggestMusicPrompt(request);
+  if (hasWebApi()) {
+    const res = await apiJson<{ prompt: string }>('/api/ai/suggest-music', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    return res.prompt;
+  }
+  throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+}
+
+export async function generateMusicTrack(
+  request: AiGenerateMusicRequest,
+  onStatus?: (message: string) => void,
+  registerCancel?: (cancelFn: () => void) => void
+): Promise<GeneratedAudioResult | null> {
+  if (window.ttmApi) {
+    onStatus?.('กำลังสังเคราะห์เพลงประกอบด้วย Lyria 3.5...');
+    return window.ttmApi.generateMusicTrack(request);
+  }
+  if (!hasWebApi()) {
+    throw new Error('กรุณาเปิดแอปผ่าน Desktop หรือเว็บเซิร์ฟเวอร์ FORM Studio');
+  }
+
+  onStatus?.('กำลังเริ่มงานสร้างเพลงประกอบ...');
+  const started = await apiJson<MusicJobStatusResponse>('/api/ai/music/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+
+  if (started.status === 'done' && started.result) {
+    return started.result;
+  }
+
+  let cancelled = false;
+  registerCancel?.(() => {
+    cancelled = true;
+    void fetch(`/api/ai/music/cancel/${started.jobId}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+    }).catch(() => {});
+  });
+
+  const maxPolls = 120; // up to ~4 minutes
+  for (let i = 0; i < maxPolls; i++) {
+    if (cancelled) return null;
+    await new Promise((r) => setTimeout(r, 2000));
+    if (cancelled) return null;
+    const status = await apiJson<MusicJobStatusResponse>(`/api/ai/music/status/${started.jobId}`);
+    if (status.message) onStatus?.(status.message);
+    if (status.status === 'done' && status.result) {
+      return status.result;
+    }
+    if (status.status === 'cancelled') {
+      return null;
+    }
+    if (status.status === 'error') {
+      throw new Error(status.error || 'สร้างเพลงประกอบไม่สำเร็จ');
+    }
+  }
+  throw new Error('หมดเวลารอการสร้างเพลงประกอบ กรุณาลองใหม่อีกครั้ง');
 }
 
 export type ClientExportResult = ExportResult & { downloadUrl?: string };

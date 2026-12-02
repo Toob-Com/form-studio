@@ -2,9 +2,11 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AiAnalyzeMusicRequest,
   AiEditPlan,
+  AiGenerateMusicRequest,
   AiGeneratePlanRequest,
   AiMusicAnalysis,
   AiSettings,
+  AiSuggestMusicPromptRequest,
   AiSuggestVoiceoverRequest,
   AiSynthesizeSpeechRequest,
   AiTranscribeAudioFileRequest,
@@ -61,6 +63,8 @@ export interface TtmDesktopApi {
   synthesizeSpeech: (request: AiSynthesizeSpeechRequest) => Promise<GeneratedAudioResult>;
   suggestVoiceoverScript: (request: AiSuggestVoiceoverRequest) => Promise<string>;
   transcribeAudioFile: (request: AiTranscribeAudioFileRequest) => Promise<SubtitleCue[]>;
+  generateMusicTrack: (request: AiGenerateMusicRequest) => Promise<GeneratedAudioResult>;
+  suggestMusicPrompt: (request: AiSuggestMusicPromptRequest) => Promise<string>;
   saveProjectFile: (data: SavedProjectData) => Promise<string | null>;
   loadProjectFile: () => Promise<{
     data: SavedProjectData;
@@ -117,6 +121,8 @@ const api: TtmDesktopApi = {
   synthesizeSpeech: (request) => ipcRenderer.invoke('ai:synthesize-speech', request),
   suggestVoiceoverScript: (request) => ipcRenderer.invoke('ai:suggest-voiceover', request),
   transcribeAudioFile: (request) => ipcRenderer.invoke('ai:transcribe-audio', request),
+  generateMusicTrack: (request) => ipcRenderer.invoke('ai:generate-music', request),
+  suggestMusicPrompt: (request) => ipcRenderer.invoke('ai:suggest-music', request),
   saveProjectFile: (data) => ipcRenderer.invoke('project:save', data),
   loadProjectFile: () => ipcRenderer.invoke('project:load'),
   resolveProjectData: (data) => ipcRenderer.invoke('project:resolve-data', data),
