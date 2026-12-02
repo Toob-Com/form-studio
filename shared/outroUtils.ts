@@ -108,7 +108,7 @@ export const OUTRO_PRESETS: Record<OutroTemplateId, OutroPresetDefinition> = {
       transitionIn: 'fade',
       transitionDurationSec: 0.6,
       headline: 'FORM MASSAGE',
-      subtitle: 'คลินิกการแพทย์แผนไทย • ดูแลสมดุลร่างกายอย่างตรงจุด',
+      subtitle: 'ฟอร์ม นวดเพื่อสุขภาพ • ดูแลสมดุลร่างกายอย่างตรงจุด',
       ctaBadge: 'จองคิวตรวจ / ปรึกษาแพทย์แผนไทย',
       contactLine: 'www.form-ttm.com  •  LINE @165nlhqz',
       creditsBody: '',
