@@ -1039,4 +1039,89 @@ describe('videoEngine real FFmpeg integration', () => {
     expect(largeOutro.creditFontSize).toBeGreaterThan(baseOutro.creditFontSize);
     expect(largeOutro.contactFontSize).toBeGreaterThan(baseOutro.contactFontSize);
   });
+
+  it('adds zoompan Ken Burns filter for still images with imageMotion enabled', () => {
+    const imgClip: TimelineClip = {
+      id: 'img-1',
+      assetId: 'a-img',
+      path: 'D:\\media\\photo.png',
+      name: 'photo.png',
+      kind: 'image',
+      sourceDurationSec: 4,
+      trimStartSec: 0,
+      durationSec: 4,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: false,
+      imageMotion: 'zoom-in',
+      mediaUrl: 'ttm-media://asset/img',
+    };
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [imgClip],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: null,
+        outputPath: 'D:\\media\\out_kenburns.mp4',
+      },
+      null
+    );
+
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain('trim=end_frame=1,zoompan=');
+    expect(filterComplex).toContain('s=720x1280:fps=30');
+  });
+
+  it('applies per-clip colorFilter preset and voiceEnhance audio denoise in FFmpeg args', () => {
+    const vidClip: TimelineClip = {
+      id: 'v-enh',
+      assetId: 'a-enh',
+      path: 'D:\\media\\talk.mp4',
+      name: 'talk.mp4',
+      kind: 'video',
+      sourceDurationSec: 8,
+      trimStartSec: 0,
+      durationSec: 6,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      hasAudio: true,
+      colorFilter: 'warm-spa',
+      voiceEnhance: true,
+      mediaUrl: 'ttm-media://asset/enh',
+    };
+
+    const built = buildFfmpegArgs(
+      {
+        clips: [vidClip],
+        aspect: '9:16',
+        resolution: '720p',
+        fitMode: 'crop',
+        fps: 30,
+        transition: 'cut',
+        transitionDurationSec: 0.5,
+        encodePreset: 'fast',
+        subtitles: [],
+        burnSubtitles: false,
+        subtitleFontSize: 24,
+        bgm: null,
+        outputPath: 'D:\\media\\out_enhanced.mp4',
+      },
+      null
+    );
+
+    const filterComplex = built.args[built.args.indexOf('-filter_complex') + 1];
+    expect(filterComplex).toContain('colorbalance=rs=0.05:gs=0.02:bs=-0.04');
+    expect(filterComplex).toContain('highpass=f=90,lowpass=f=12000,afftdn=nf=-25');
+  });
 });

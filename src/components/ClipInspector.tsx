@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TransitionType } from '../../shared/types';
+import type { ColorFilterPreset, ImageMotionPreset, TransitionType } from '../../shared/types';
+import { COLOR_FILTER_PRESETS } from '../../shared/labels';
 import { getClipOutputDurationSec, getEffectiveClipSpeed } from '../../shared/timelineUtils';
 import { useProject } from '../context/ProjectContext';
 
@@ -16,6 +17,14 @@ const TRANSITION_LABELS: Record<TransitionType, string> = {
   slideleft: 'สไลด์ซ้าย (Slide Left)',
   zoomin: 'ซูมเข้า (Zoom In)',
 };
+
+const IMAGE_MOTION_OPTIONS: Array<{ id: ImageMotionPreset; label: string }> = [
+  { id: 'none', label: 'นิ่ง' },
+  { id: 'zoom-in', label: '🔍 ซูมเข้า' },
+  { id: 'zoom-out', label: '🔎 ซูมออก' },
+  { id: 'pan-left', label: '⬅ แพนซ้าย' },
+  { id: 'pan-right', label: '➡ แพนขวา' },
+];
 
 export const ClipInspector: React.FC = () => {
   const { t } = useTranslation();
@@ -151,6 +160,107 @@ export const ClipInspector: React.FC = () => {
               />
             </div>
           </div>
+
+          <div className="overlay-card">
+            <div className="overlay-slider-head">
+              <strong>🎨 โทนสี / ฟิลเตอร์ภาพ</strong>
+              <span className="overlay-val-pill">
+                {COLOR_FILTER_PRESETS[selectedClip.colorFilter ?? 'none']?.label ?? 'ปกติ'}
+              </span>
+            </div>
+            <div className="overlay-quick-chips">
+              {(Object.keys(COLOR_FILTER_PRESETS) as ColorFilterPreset[]).map((filterId) => {
+                const def = COLOR_FILTER_PRESETS[filterId];
+                const active = (selectedClip.colorFilter ?? 'none') === filterId;
+                return (
+                  <button
+                    key={filterId}
+                    type="button"
+                    className={`btn-sm ${active ? 'btn-primary' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => updateClip(selectedClip.id, { colorFilter: filterId })}
+                  >
+                    {def.label}
+                  </button>
+                );
+              })}
+            </div>
+            {clips.length > 1 && (
+              <button
+                type="button"
+                className="btn-sm"
+                style={{ marginTop: '6px' }}
+                onClick={() => {
+                  const chosen = selectedClip.colorFilter ?? 'none';
+                  clips.forEach((c) => updateClip(c.id, { colorFilter: chosen }));
+                }}
+              >
+                ใช้โทนสีนี้กับทุกคลิปในไทม์ไลน์
+              </button>
+            )}
+          </div>
+
+          {selectedClip.kind === 'video' && selectedClip.hasAudio && (
+            <div className="overlay-card">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedClip.voiceEnhance)}
+                  onChange={(e) =>
+                    updateClip(selectedClip.id, { voiceEnhance: e.target.checked })
+                  }
+                />
+                <span>
+                  <strong>🎙️ ปรับเสียงพูดให้ใส / ลดเสียงรบกวน (Voice Enhance)</strong>
+                  <div className="muted-text" style={{ fontSize: '0.74rem' }}>
+                    ตัดเสียงแอร์/พัดลมและปรับความคมชัดของเสียงพูดอัตโนมัติตอนส่งออก
+                  </div>
+                </span>
+              </label>
+            </div>
+          )}
+
+          {selectedClip.kind === 'image' && (
+            <div className="overlay-card">
+              <div className="overlay-slider-head">
+                <strong>🎞️ การเคลื่อนไหวภาพนิ่ง (Ken Burns)</strong>
+                <span className="overlay-val-pill">
+                  {IMAGE_MOTION_OPTIONS.find((m) => m.id === (selectedClip.imageMotion ?? 'none'))?.label ?? 'นิ่ง'}
+                </span>
+              </div>
+              <div className="overlay-quick-chips">
+                {IMAGE_MOTION_OPTIONS.map((opt) => {
+                  const active = (selectedClip.imageMotion ?? 'none') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`btn-sm ${active ? 'btn-primary' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => updateClip(selectedClip.id, { imageMotion: opt.id })}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {clips.filter((c) => c.kind === 'image').length > 1 && (
+                <button
+                  type="button"
+                  className="btn-sm"
+                  style={{ marginTop: '6px' }}
+                  onClick={() => {
+                    const chosen = selectedClip.imageMotion ?? 'none';
+                    clips
+                      .filter((c) => c.kind === 'image')
+                      .forEach((c) => updateClip(c.id, { imageMotion: chosen }));
+                  }}
+                >
+                  ใช้การเคลื่อนไหวนี้กับภาพนิ่งทั้งหมด
+                </button>
+              )}
+            </div>
+          )}
 
           {selectedClip.kind === 'video' && (
             <div className="overlay-card">

@@ -28,6 +28,9 @@ import type {
   ResolutionTier,
   SavedProjectData,
   SubtitleCue,
+  SubtitlePosition,
+  SubtitleStylePreset,
+  TextOverlay,
   TimelineClip,
   TransitionType,
   VoiceoverClip,
@@ -105,7 +108,11 @@ export interface ProjectSnapshot {
   subtitles: SubtitleCue[];
   burnSubtitles: boolean;
   subtitleFontSize: number;
+  subtitleStyle: SubtitleStylePreset;
+  subtitlePosition: SubtitlePosition;
+  subtitleKaraoke: boolean;
   overlays: ImageOverlay[];
+  textOverlays: TextOverlay[];
   voiceovers: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades: ProjectFadeOptions;
@@ -127,7 +134,11 @@ const INITIAL_SNAPSHOT: ProjectSnapshot = {
   subtitles: [],
   burnSubtitles: true,
   subtitleFontSize: 24,
+  subtitleStyle: 'classic',
+  subtitlePosition: 'bottom',
+  subtitleKaraoke: false,
   overlays: [],
+  textOverlays: [],
   voiceovers: [],
   bgm: null,
   fades: { ...DEFAULT_FADE_OPTIONS },
@@ -262,11 +273,26 @@ interface ProjectContextValue {
   setBurnSubtitles: (b: boolean) => void;
   subtitleFontSize: number;
   setSubtitleFontSize: (size: number) => void;
+  subtitleStyle: SubtitleStylePreset;
+  setSubtitleStyle: (style: SubtitleStylePreset) => void;
+  subtitlePosition: SubtitlePosition;
+  setSubtitlePosition: (pos: SubtitlePosition) => void;
+  subtitleKaraoke: boolean;
+  setSubtitleKaraoke: (enabled: boolean) => void;
   overlays: ImageOverlay[];
+  textOverlays: TextOverlay[];
+  addTextOverlay: (overlay?: Partial<Omit<TextOverlay, 'id'>>) => void;
+  updateTextOverlay: (id: string, patch: Partial<TextOverlay>) => void;
+  removeTextOverlay: (id: string) => void;
   voiceovers: VoiceoverClip[];
   addVoiceoverClip: (clip: Omit<VoiceoverClip, 'id'> & { id?: string }) => void;
   updateVoiceoverClip: (id: string, patch: Partial<VoiceoverClip>) => void;
   splitVoiceoverClip: (id: string, splitAtClipSec?: number) => boolean;
+  replaceVoiceoverWithSegments: (
+    id: string,
+    segments: Array<{ trimStartSec: number; durationSec: number; clipStartSec: number }>
+  ) => void;
+  alignVoiceoversToClips: () => void;
   removeVoiceoverClip: (id: string) => void;
   muteAllClips: (muted: boolean) => void;
   bgm: BgmOptions | null;
@@ -578,6 +604,80 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   const setSubtitleFontSize = useCallback(
     (subtitleFontSize: number) =>
       commit((p) => ({ ...p, subtitleFontSize }), { mergeKey: 'sub-font-size' }),
+    [commit]
+  );
+  const setSubtitleStyle = useCallback(
+    (subtitleStyle: SubtitleStylePreset) => commit((p) => ({ ...p, subtitleStyle })),
+    [commit]
+  );
+  const setSubtitlePosition = useCallback(
+    (subtitlePosition: SubtitlePosition) => commit((p) => ({ ...p, subtitlePosition })),
+    [commit]
+  );
+  const setSubtitleKaraoke = useCallback(
+    (subtitleKaraoke: boolean) => commit((p) => ({ ...p, subtitleKaraoke })),
+    [commit]
+  );
+
+  const addTextOverlay = useCallback(
+    (overlay?: Partial<Omit<TextOverlay, 'id'>>) => {
+      const clipTime = Math.max(0, Number(toClipTime(playheadSec).toFixed(1)));
+      const maxDur = Math.max(4, clipsDurationSec || 10);
+      const startSec = overlay?.startSec ?? Math.min(clipTime, Math.max(0, maxDur - 1.5));
+      const endSec = overlay?.endSec ?? Math.min(maxDur, Number((startSec + 3.5).toFixed(1)));
+      const created: TextOverlay = {
+        id: makeId('textov'),
+        title: overlay?.title ?? 'พท.ป. ชื่อผู้เชี่ยวชาญ / หัวข้อเด่น',
+        subtitle: overlay?.subtitle ?? 'คลินิกการแพทย์แผนไทย FORM MASSAGE',
+        style: overlay?.style ?? 'lower-third',
+        position: overlay?.position ?? 'bottom-left',
+        fontScale: overlay?.fontScale ?? 1.0,
+        startSec: Math.max(0, Number(startSec.toFixed(2))),
+        endSec: Math.max(Number((startSec + 0.5).toFixed(2)), Number(endSec.toFixed(2))),
+        enabled: overlay?.enabled ?? true,
+      };
+      commit((p) => ({
+        ...p,
+        textOverlays: [...p.textOverlays, created].sort((a, b) => a.startSec - b.startSec),
+      }));
+      setGlobalNotice('เพิ่มป้ายข้อความกลางคลิปแล้ว ปรับข้อความและช่วงเวลาได้เลย');
+    },
+    [clipsDurationSec, commit, playheadSec, toClipTime]
+  );
+
+  const updateTextOverlay = useCallback(
+    (id: string, patch: Partial<TextOverlay>) => {
+      commit(
+        (p) => ({
+          ...p,
+          textOverlays: p.textOverlays.map((t) => {
+            if (t.id !== id) return t;
+            const merged = { ...t, ...patch };
+            merged.startSec = Math.max(0, Number((merged.startSec || 0).toFixed(2)));
+            merged.endSec = Math.max(
+              Number((merged.startSec + 0.3).toFixed(2)),
+              Number((merged.endSec || merged.startSec + 1).toFixed(2))
+            );
+            merged.fontScale = Math.max(
+              0.7,
+              Math.min(1.8, Number.isFinite(merged.fontScale) ? Number(merged.fontScale.toFixed(2)) : 1)
+            );
+            return merged;
+          }),
+        }),
+        { mergeKey: `textov-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const removeTextOverlay = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        textOverlays: p.textOverlays.filter((t) => t.id !== id),
+      }));
+    },
     [commit]
   );
   const setBgm: React.Dispatch<React.SetStateAction<BgmOptions | null>> = useCallback(
@@ -1176,6 +1276,71 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     [commit, present.voiceovers]
   );
 
+  const replaceVoiceoverWithSegments = useCallback(
+    (
+      id: string,
+      segments: Array<{ trimStartSec: number; durationSec: number; clipStartSec: number }>
+    ) => {
+      const target = present.voiceovers.find((v) => v.id === id);
+      if (!target || segments.length === 0) return;
+      const sourceDur = Math.max(
+        (target.trimStartSec ?? 0) + target.durationSec,
+        Number(target.sourceDurationSec ?? target.durationSec) || target.durationSec
+      );
+      const cleanName = target.name.replace(/\s*\(\d+\)$/, '');
+      const created: VoiceoverClip[] = segments.map((seg, idx) => ({
+        ...target,
+        id: idx === 0 ? target.id : makeId('vo'),
+        name: `${cleanName} (${idx + 1})`,
+        sourceDurationSec: Number(sourceDur.toFixed(2)),
+        trimStartSec: Number(Math.max(0, seg.trimStartSec).toFixed(2)),
+        durationSec: Number(Math.max(0.2, seg.durationSec).toFixed(2)),
+        clipStartSec: Number(Math.max(0, seg.clipStartSec).toFixed(2)),
+      }));
+      commit((p) => ({
+        ...p,
+        voiceovers: p.voiceovers
+          .flatMap((v) => (v.id === id ? created : [v]))
+          .sort((a, b) => a.clipStartSec - b.clipStartSec),
+      }));
+      setGlobalNotice(
+        `แบ่งเสียงพากย์อัตโนมัติเป็น ${created.length} ท่อนตามจังหวะหยุดพูดแล้ว — ลากแต่ละท่อนให้ตรงฉากได้เลย`
+      );
+    },
+    [commit, present.voiceovers]
+  );
+
+  const alignVoiceoversToClips = useCallback(() => {
+    if (present.voiceovers.length === 0 || present.clips.length === 0) return;
+    const { segments } = computeTimelineSegments(
+      present.clips,
+      present.transition,
+      present.transitionDurationSec,
+      present.globalSpeed
+    );
+    if (segments.length === 0) return;
+    const sortedVos = [...present.voiceovers].sort((a, b) => a.clipStartSec - b.clipStartSec);
+    const aligned = sortedVos.map((vo, idx) => {
+      const targetSeg = segments[Math.min(idx, segments.length - 1)];
+      return {
+        ...vo,
+        clipStartSec: Number(Math.max(0, targetSeg.timelineStartSec).toFixed(2)),
+      };
+    });
+    commit((p) => ({
+      ...p,
+      voiceovers: aligned,
+    }));
+    setGlobalNotice(`จัดตำแหน่งเสียงพากย์ ${aligned.length} ท่อนให้ตรงกับจุดเริ่มแต่ละคลิปบนไทม์ไลน์แล้ว`);
+  }, [
+    commit,
+    present.clips,
+    present.globalSpeed,
+    present.transition,
+    present.transitionDurationSec,
+    present.voiceovers,
+  ]);
+
   const removeVoiceoverClip = useCallback(
     (id: string) => {
       commit((p) => ({
@@ -1523,7 +1688,11 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       transitionDurationSec: present.transitionDurationSec,
       clips: present.clips,
       subtitles: present.subtitles,
+      subtitleStyle: present.subtitleStyle,
+      subtitlePosition: present.subtitlePosition,
+      subtitleKaraoke: present.subtitleKaraoke,
       overlays: present.overlays,
+      textOverlays: present.textOverlays,
       voiceovers: present.voiceovers,
       bgm: present.bgm,
       fades: present.fades,
@@ -1553,7 +1722,11 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
           transitionDurationSec: data.transitionDurationSec ?? 0.5,
           clips: data.clips || [],
           subtitles: data.subtitles || [],
+          subtitleStyle: data.subtitleStyle || 'classic',
+          subtitlePosition: data.subtitlePosition || 'bottom',
+          subtitleKaraoke: Boolean(data.subtitleKaraoke),
           overlays: data.overlays || [],
+          textOverlays: data.textOverlays || [],
           voiceovers: data.voiceovers || [],
           bgm: data.bgm || null,
           fades: data.fades ? { ...DEFAULT_FADE_OPTIONS, ...data.fades } : { ...DEFAULT_FADE_OPTIONS },
@@ -1798,11 +1971,23 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         setBurnSubtitles,
         subtitleFontSize: present.subtitleFontSize,
         setSubtitleFontSize,
+        subtitleStyle: present.subtitleStyle,
+        setSubtitleStyle,
+        subtitlePosition: present.subtitlePosition,
+        setSubtitlePosition,
+        subtitleKaraoke: present.subtitleKaraoke,
+        setSubtitleKaraoke,
         overlays: present.overlays,
+        textOverlays: present.textOverlays,
+        addTextOverlay,
+        updateTextOverlay,
+        removeTextOverlay,
         voiceovers: present.voiceovers,
         addVoiceoverClip,
         updateVoiceoverClip,
         splitVoiceoverClip,
+        replaceVoiceoverWithSegments,
+        alignVoiceoversToClips,
         removeVoiceoverClip,
         muteAllClips,
         bgm: present.bgm,

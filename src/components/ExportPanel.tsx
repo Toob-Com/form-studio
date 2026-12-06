@@ -47,18 +47,25 @@ export const ExportPanel: React.FC = () => {
     subtitles,
     burnSubtitles,
     subtitleFontSize,
+    subtitleStyle,
+    subtitlePosition,
+    subtitleKaraoke,
     overlays,
+    textOverlays,
     voiceovers,
     bgm,
     fades,
     intro,
     outro,
+    playheadSec,
+    aiSettings,
     totalDurationSec,
     totalOverlapSec,
     setBgm,
     pickBgmFile,
     setBgmFromBrowserFile,
     setActiveInspectorTab,
+    setGlobalNotice,
   } = useProject();
 
   const targetDims = getTargetDimensions(aspect, resolution);
@@ -79,6 +86,11 @@ export const ExportPanel: React.FC = () => {
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [result, setResult] = useState<backend.ClientExportResult | null>(null);
   const [error, setError] = useState('');
+
+  const [thumbHeadline, setThumbHeadline] = useState('');
+  const [thumbLoading, setThumbLoading] = useState(false);
+  const [captionLoading, setCaptionLoading] = useState(false);
+  const [socialCaption, setSocialCaption] = useState('');
 
   const cancelRef = useRef<(() => void) | null>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -140,7 +152,11 @@ export const ExportPanel: React.FC = () => {
           subtitles,
           burnSubtitles,
           subtitleFontSize,
+          subtitleStyle,
+          subtitlePosition,
+          subtitleKaraoke,
           overlays,
+          textOverlays,
           voiceovers,
           bgm,
           fades,
@@ -161,6 +177,127 @@ export const ExportPanel: React.FC = () => {
     } finally {
       cancelRef.current = null;
       setExporting(false);
+    }
+  };
+
+  const handleCaptureThumbnail = async () => {
+    if (!hasBackend || clips.length === 0) return;
+    setError('');
+    setThumbLoading(true);
+    try {
+      const snap = await backend.renderPreviewSnapshot({
+        clips,
+        aspect,
+        resolution: resolution === '4k' ? '1080p' : resolution,
+        fitMode,
+        globalSpeed,
+        transition,
+        transitionDurationSec,
+        subtitles,
+        burnSubtitles,
+        subtitleFontSize,
+        subtitleStyle,
+        subtitlePosition,
+        subtitleKaraoke,
+        overlays,
+        textOverlays,
+        fades,
+        intro,
+        outro,
+        timeSec: playheadSec,
+      });
+
+      let downloadDataUrl = snap.dataUrl;
+      const headline = thumbHeadline.trim();
+      if (headline && typeof document !== 'undefined') {
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('ไม่สามารถโหลดภาพปกเพื่อใส่พาดหัวได้'));
+          img.src = snap.dataUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || snap.width;
+        canvas.height = img.naturalHeight || snap.height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const fontSize = Math.round(Math.min(canvas.width, canvas.height) * 0.085);
+          ctx.font = `700 ${fontSize}px "Sarabun", "Noto Sans Thai", Tahoma, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const centerY = Math.round(canvas.height * 0.48);
+          const maxW = canvas.width * 0.86;
+          // Dark readable gradient band behind headline
+          const bandH = fontSize * 2.2;
+          ctx.fillStyle = 'rgba(8, 12, 20, 0.62)';
+          ctx.fillRect(0, centerY - bandH / 2, canvas.width, bandH);
+          ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.1));
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+          ctx.strokeText(headline, canvas.width / 2, centerY, maxW);
+          ctx.fillStyle = '#ffe526';
+          ctx.fillText(headline, canvas.width / 2, centerY, maxW);
+          downloadDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        }
+      }
+
+      const a = document.createElement('a');
+      a.href = downloadDataUrl;
+      a.download = `${projectName.replace(/[^\w\u0E00-\u0E7F-]+/g, '_')}_cover.jpg`;
+      a.click();
+      setGlobalNotice('ดาวน์โหลดภาพปกคลิป (.JPG) เรียบร้อยแล้ว');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setThumbLoading(false);
+    }
+  };
+
+  const handleGenerateSocialCaption = async () => {
+    if (!aiSettings?.hasApiKey) {
+      setError('กรุณาตั้งค่า Gemini API Key ก่อนใช้งาน AI ร่างแคปชัน');
+      return;
+    }
+    setError('');
+    setCaptionLoading(true);
+    try {
+      const subText = subtitles
+        .slice(0, 15)
+        .map((s) => s.text)
+        .join(' ');
+      const voText = voiceovers
+        .map((v) => v.script || '')
+        .filter(Boolean)
+        .join(' ');
+      const platformHint =
+        aspect === '9:16'
+          ? 'TikTok / Instagram Reels / YouTube Shorts'
+          : aspect === '16:9'
+            ? 'YouTube / Facebook Video'
+            : 'Facebook / Instagram Feed';
+      const prompt = [
+        `ช่วยเขียนแคปชันโพสต์โซเชียลพร้อมแฮชแท็กภาษาไทยสำหรับแพลตฟอร์ม ${platformHint}`,
+        `ชื่อโปรเจกต์: ${projectName}`,
+        intro.enabled && intro.headline ? `หัวข้อเปิดคลิป: ${intro.headline}` : '',
+        voText ? `บทพากย์: ${voText.slice(0, 600)}` : '',
+        subText ? `ซับไตเติล: ${subText.slice(0, 600)}` : '',
+        outro.enabled && outro.contactLine ? `ช่องทางติดต่อ: ${outro.contactLine}` : '',
+        'โครงสร้างที่ต้องการ: 1) ประโยค Hook ดึงดูด 2) เนื้อหาสั้นกระชับอ่านง่าย 3) Call to Action 4) แฮชแท็กที่เกี่ยวข้อง 6-10 คำ (ห้ามใช้คำกล่าวอ้างทางการแพทย์เกินจริง เช่น รักษาหายขาด/การันตี)',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const answer = await backend.askAiCopilot({
+        question: prompt,
+        clips,
+        model: aiSettings.defaultModel || 'gemini-4-hydrogen',
+      });
+      setSocialCaption(answer);
+      setGlobalNotice('AI ร่างแคปชันและแฮชแท็กพร้อมโพสต์เรียบร้อยแล้ว');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCaptionLoading(false);
     }
   };
 
@@ -494,6 +631,68 @@ export const ExportPanel: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Post-Production Kit: Thumbnail Generator & AI Social Caption */}
+      <div className="overlay-card" style={{ marginTop: '10px' }}>
+        <div className="panel-header">
+          <strong>🚀 ชุดพร้อมโพสต์ (ปกคลิป &amp; แคปชัน AI)</strong>
+        </div>
+
+        <div className="field-group">
+          <label htmlFor="export-thumb-headline">สร้างภาพปกคลิปจากตำแหน่งหัวอ่านปัจจุบัน ({playheadSec.toFixed(1)}s)</label>
+          <div className="inline-row">
+            <input
+              id="export-thumb-headline"
+              type="text"
+              placeholder="พาดหัวตัวใหญ่บนปกคลิป (เว้นว่างเพื่อใช้เฟรมเดิม)"
+              value={thumbHeadline}
+              onChange={(e) => setThumbHeadline(e.target.value)}
+              style={{ flex: 1 }}
+            />
+            <button
+              type="button"
+              className="btn-sm"
+              disabled={thumbLoading || !hasBackend || clips.length === 0}
+              onClick={() => void handleCaptureThumbnail()}
+            >
+              {thumbLoading ? 'กำลังสร้างปก...' : '📸 โหลดปก .JPG'}
+            </button>
+          </div>
+        </div>
+
+        <div className="field-group">
+          <div className="overlay-slider-head">
+            <span className="field-label">แคปชัน &amp; แฮชแท็กสำหรับโพสต์</span>
+            <button
+              type="button"
+              className="btn-sm"
+              disabled={captionLoading || !hasBackend || clips.length === 0}
+              onClick={() => void handleGenerateSocialCaption()}
+            >
+              {captionLoading ? 'กำลังร่างแคปชัน...' : '✨ ให้ AI ร่างแคปชัน'}
+            </button>
+          </div>
+          {socialCaption && (
+            <>
+              <textarea
+                rows={5}
+                value={socialCaption}
+                onChange={(e) => setSocialCaption(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(socialCaption);
+                  setGlobalNotice('คัดลอกแคปชันลงคลิปบอร์ดแล้ว');
+                }}
+              >
+                📋 คัดลอกแคปชัน
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

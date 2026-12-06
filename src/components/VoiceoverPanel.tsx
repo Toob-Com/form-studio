@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types';
 import { useProject } from '../context/ProjectContext';
 import * as backend from '../services/backendClient';
+import { loadAudioWaveform } from '../utils/audioWaveform';
 
 const VOICE_OPTIONS: Array<{ id: TtsVoiceName; label: string }> = [
   { id: 'Kore', label: 'Kore — หญิง นุ่มชัด (แนะนำ)' },
@@ -78,6 +79,8 @@ export const VoiceoverPanel: React.FC = () => {
     addVoiceoverClip,
     updateVoiceoverClip,
     splitVoiceoverClip,
+    replaceVoiceoverWithSegments,
+    alignVoiceoversToClips,
     removeVoiceoverClip,
     muteAllClips,
     aiSettings,
@@ -99,6 +102,7 @@ export const VoiceoverPanel: React.FC = () => {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [suggesting, setSuggesting] = useState(false);
   const [transcribingVoId, setTranscribingVoId] = useState<string | null>(null);
+  const [autoSplittingVoId, setAutoSplittingVoId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [draftResult, setDraftResult] = useState<GeneratedAudioResult | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -341,6 +345,46 @@ export const VoiceoverPanel: React.FC = () => {
     if (vo.script) setScript(vo.script);
     setSpeechText(vo.speechText ?? '');
     setGlobalNotice('โหลดบทพากย์กลับเข้าช่องแก้ไขแล้ว');
+  };
+
+  const handleAutoSplitBySilence = async (vo: VoiceoverClip) => {
+    if (!vo.mediaUrl) return;
+    setError('');
+    setAutoSplittingVoId(vo.id);
+    try {
+      const wf = await loadAudioWaveform(vo.mediaUrl);
+      if (!wf || wf.speechSegments.length < 2) {
+        setGlobalNotice(
+          'ไม่พบช่วงเงียบที่ชัดเจนพอจะแบ่งอัตโนมัติ (แนะนำใช้ปุ่ม "✂️ แบ่งที่หัวอ่าน" หรือ "✂️ แบ่งครึ่ง" แทน)'
+        );
+        return;
+      }
+      const baseTrim = Math.max(0, vo.trimStartSec ?? 0);
+      const segEnd = baseTrim + vo.durationSec;
+      const voSpeed = Math.max(0.5, Math.min(2, vo.speed ?? 1));
+      const relevant = wf.speechSegments
+        .map((s) => ({
+          startSec: Math.max(baseTrim, s.startSec),
+          endSec: Math.min(segEnd, s.endSec),
+        }))
+        .filter((s) => s.endSec - s.startSec >= 0.25);
+
+      if (relevant.length < 2) {
+        setGlobalNotice('ช่วงเสียงนี้มีเพียง 1 ประโยคต่อเนื่อง ไม่พบจังหวะหยุดเพื่อแบ่งเพิ่ม');
+        return;
+      }
+
+      const mapped = relevant.map((seg) => ({
+        trimStartSec: seg.startSec,
+        durationSec: seg.endSec - seg.startSec,
+        clipStartSec: vo.clipStartSec + (seg.startSec - baseTrim) / voSpeed,
+      }));
+      replaceVoiceoverWithSegments(vo.id, mapped);
+    } catch {
+      setError('ไม่สามารถวิเคราะห์จังหวะเงียบของไฟล์เสียงได้');
+    } finally {
+      setAutoSplittingVoId(null);
+    }
   };
 
   return (
@@ -708,6 +752,16 @@ export const VoiceoverPanel: React.FC = () => {
       <div className="overlay-card">
         <div className="panel-header">
           <strong>แทร็กเสียงพากย์บนไทม์ไลน์ ({voiceovers.length})</strong>
+          {voiceovers.length > 1 && clips.length > 1 && (
+            <button
+              type="button"
+              className="btn-sm"
+              title="จัดจุดเริ่มของเสียงพากย์แต่ละท่อนให้ตรงกับจุดเริ่มคลิป #1, #2, #3... บนไทม์ไลน์ V1"
+              onClick={alignVoiceoversToClips}
+            >
+              🎯 จัดตรงแต่ละคลิป V1
+            </button>
+          )}
         </div>
         {voiceovers.length === 0 ? (
           <p className="muted-text">
@@ -795,6 +849,15 @@ export const VoiceoverPanel: React.FC = () => {
                           onClick={() => splitVoiceoverClip(vo.id)}
                         >
                           ✂️ แบ่งครึ่ง
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          disabled={autoSplittingVoId === vo.id || !vo.mediaUrl || effectiveDur < 1.2}
+                          title="ตรวจจับช่องว่างหยุดหายใจในเสียงพากย์แล้วแบ่งเป็นท่อนๆ อัตโนมัติ"
+                          onClick={() => void handleAutoSplitBySilence(vo)}
+                        >
+                          {autoSplittingVoId === vo.id ? 'กำลังวิเคราะห์...' : '🪄 แบ่งตามจังหวะเงียบ'}
                         </button>
                       </div>
 

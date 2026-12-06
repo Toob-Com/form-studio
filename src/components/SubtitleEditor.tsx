@@ -3,9 +3,14 @@ import { useTranslation } from 'react-i18next';
 import {
   analyzeSubtitleCue,
   getSubtitleMetrics,
+  SUBTITLE_STYLE_PRESETS,
   wrapSubtitleText,
 } from '../../shared/subtitleUtils';
-import type { SubtitleCue } from '../../shared/types';
+import type {
+  SubtitleCue,
+  SubtitlePosition,
+  SubtitleStylePreset,
+} from '../../shared/types';
 import { useProject } from '../context/ProjectContext';
 import * as backend from '../services/backendClient';
 
@@ -26,6 +31,13 @@ export const SubtitleEditor: React.FC = () => {
     setBurnSubtitles,
     subtitleFontSize,
     setSubtitleFontSize,
+    subtitleStyle,
+    setSubtitleStyle,
+    subtitlePosition,
+    setSubtitlePosition,
+    subtitleKaraoke,
+    setSubtitleKaraoke,
+    projectName,
     addSubtitleCue,
     updateSubtitleCue,
     removeSubtitleCue,
@@ -154,6 +166,32 @@ export const SubtitleEditor: React.FC = () => {
     setGlobalNotice('ปรับเวลาซับไตเติลให้เรียงต่อกันและพอดีความยาวคลิปแล้ว');
   };
 
+  const handleDownloadSrt = () => {
+    const valid = [...subtitles]
+      .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec)
+      .sort((a, b) => a.startSec - b.startSec);
+    if (valid.length === 0) return;
+    const fmt = (sec: number) => {
+      const s = Math.max(0, sec);
+      const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+      const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+      const ss = String(Math.floor(s % 60)).padStart(2, '0');
+      const ms = String(Math.min(999, Math.round((s - Math.floor(s)) * 1000))).padStart(3, '0');
+      return `${hh}:${mm}:${ss},${ms}`;
+    };
+    const srt = valid
+      .map((c, i) => `${i + 1}\n${fmt(c.startSec)} --> ${fmt(c.endSec)}\n${c.text.trim()}\n`)
+      .join('\n');
+    const blob = new Blob(['\uFEFF' + srt], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(projectName || 'subtitles').replace(/[^\w\u0E00-\u0E7F-]+/g, '_')}.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setGlobalNotice(`ดาวน์โหลดไฟล์ซับไตเติล .srt (${valid.length} บรรทัด) แล้ว`);
+  };
+
   return (
     <div className="inspector-section" aria-labelledby="subtitles-heading">
       <div className="panel-header">
@@ -179,6 +217,15 @@ export const SubtitleEditor: React.FC = () => {
         <button type="button" onClick={() => addSubtitleCue()}>
           {t('addSubtitle')}
         </button>
+        {subtitles.length > 0 && (
+          <button
+            type="button"
+            onClick={handleDownloadSrt}
+            title="ดาวน์โหลดไฟล์ซับไตเติล .srt สำหรับอัปโหลดบน YouTube / Facebook"
+          >
+            ⬇ ส่งออก .SRT
+          </button>
+        )}
         {analyses.some((a) => a.analysis.lineCount > 2) && (
           <button type="button" onClick={handleAutoSplitLongCues}>
             ✨ แบ่งข้อความยาวอัตโนมัติ
@@ -217,6 +264,69 @@ export const SubtitleEditor: React.FC = () => {
           </div>
         )}
       </div>
+
+      {burnSubtitles && (
+        <div className="overlay-card">
+          <div className="field-group">
+            <span className="field-label">สไตล์ซับไตเติลโซเชียล</span>
+            <div className="overlay-quick-chips">
+              {(Object.keys(SUBTITLE_STYLE_PRESETS) as SubtitleStylePreset[]).map((styleId) => {
+                const def = SUBTITLE_STYLE_PRESETS[styleId];
+                const active = subtitleStyle === styleId;
+                return (
+                  <button
+                    key={styleId}
+                    type="button"
+                    className={`btn-sm ${active ? 'btn-primary' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setSubtitleStyle(styleId)}
+                  >
+                    {def.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">ตำแหน่งซับไตเติล</span>
+            <div className="overlay-quick-chips">
+              {(
+                [
+                  { id: 'bottom', label: '⬇ ด้านล่าง (มาตรฐาน)' },
+                  { id: 'middle', label: '⏺ กลางจอ (TikTok/Reels)' },
+                  { id: 'top', label: '⬆ ด้านบน' },
+                ] as Array<{ id: SubtitlePosition; label: string }>
+              ).map((pos) => (
+                <button
+                  key={pos.id}
+                  type="button"
+                  className={`btn-sm ${subtitlePosition === pos.id ? 'btn-primary' : ''}`}
+                  aria-pressed={subtitlePosition === pos.id}
+                  onClick={() => setSubtitlePosition(pos.id)}
+                >
+                  {pos.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="field-group">
+            <label className="checkbox-row" style={{ cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={subtitleKaraoke}
+                onChange={(e) => setSubtitleKaraoke(e.target.checked)}
+              />
+              <span>
+                <strong>✨ ไฮไลต์ทีละคำ (Karaoke สไตล์ TikTok/Reels)</strong>
+                <div className="muted-text" style={{ fontSize: '0.73rem' }}>
+                  ตัวหนังสือจะเปลี่ยนสีเน้นทีละคำตามจังหวะเวลาพูดทั้งบนพรีวิวและตอนส่งออก
+                </div>
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
 
       {warningCount > 0 && (
         <div className="error-box" role="status">

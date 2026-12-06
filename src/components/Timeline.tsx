@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImageOverlay, SubtitleCue, VoiceoverClip } from '../../shared/types';
 import { TRANSITION_THAI } from '../../shared/labels';
 import { INTRO_PRESETS } from '../../shared/introUtils';
@@ -11,6 +11,68 @@ import {
 } from '../../shared/timelineUtils';
 import { useProject } from '../context/ProjectContext';
 import { getAudioInputAccept, isSupportedAudioFile } from '../utils/audioFilePicker';
+import { loadAudioWaveform } from '../utils/audioWaveform';
+
+const AudioWaveformSvg: React.FC<{
+  mediaUrl?: string;
+  trimStartSec?: number;
+  durationSec?: number;
+  sourceDurationSec?: number;
+  color: string;
+}> = React.memo(({ mediaUrl, trimStartSec = 0, durationSec = 0, sourceDurationSec = 0, color }) => {
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!mediaUrl) {
+      setPeaks(null);
+      return;
+    }
+    void loadAudioWaveform(mediaUrl, 96).then((data) => {
+      if (active) setPeaks(data?.peaks ?? null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mediaUrl]);
+
+  const visibleBars = useMemo(() => {
+    if (!peaks || peaks.length === 0) return null;
+    if (sourceDurationSec > 0.1 && durationSec > 0.1 && durationSec < sourceDurationSec - 0.05) {
+      const startIdx = Math.max(0, Math.floor((trimStartSec / sourceDurationSec) * peaks.length));
+      const endIdx = Math.min(
+        peaks.length,
+        Math.max(startIdx + 4, Math.ceil(((trimStartSec + durationSec) / sourceDurationSec) * peaks.length))
+      );
+      return peaks.slice(startIdx, endIdx);
+    }
+    return peaks;
+  }, [peaks, trimStartSec, durationSec, sourceDurationSec]);
+
+  if (!visibleBars || visibleBars.length === 0) return null;
+
+  return (
+    <svg
+      viewBox={`0 0 ${visibleBars.length} 24`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+        opacity: 0.34,
+      }}
+    >
+      {visibleBars.map((amp, i) => {
+        const h = Math.max(1.5, amp * 20);
+        const y = (24 - h) / 2;
+        return <rect key={i} x={i + 0.12} y={y} width={0.76} height={h} fill={color} rx={0.3} />;
+      })}
+    </svg>
+  );
+});
 
 function formatRulerSec(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -1103,7 +1165,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                           }
                         }}
                       >
-                        <span className="nle-bgm-label">
+                        <AudioWaveformSvg
+                          mediaUrl={vo.mediaUrl}
+                          trimStartSec={vo.trimStartSec ?? 0}
+                          durationSec={vo.durationSec}
+                          sourceDurationSec={vo.sourceDurationSec ?? vo.durationSec}
+                          color="#a7f3d0"
+                        />
+                        <span className="nle-bgm-label" style={{ position: 'relative', zIndex: 1 }}>
                           🎙️ {vo.name} • {effectiveDur.toFixed(1)}s{speedTag}
                         </span>
                       </div>
@@ -1150,7 +1219,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                           aria-hidden="true"
                         />
                       )}
-                      <span className="nle-bgm-label">
+                      <AudioWaveformSvg
+                        mediaUrl={bgm.mediaUrl}
+                        trimStartSec={bgm.startSec ?? 0}
+                        durationSec={totalDurationSec}
+                        sourceDurationSec={bgm.durationSec ?? 0}
+                        color="#93c5fd"
+                      />
+                      <span className="nle-bgm-label" style={{ position: 'relative', zIndex: 1 }}>
                         ♪ {bgm.name} • เริ่ม {formatRulerSec(bgm.startSec ?? 0)} •{' '}
                         {Math.round(bgm.volume * 100)}%
                         {fadeInSec > 0 ? ` • ↗${fadeInSec.toFixed(1)}s` : ''}

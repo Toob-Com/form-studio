@@ -3,6 +3,7 @@ import {
   analyzeSubtitleCue,
   countVisualWidthUnits,
   generateAssContent,
+  generateTextOverlaysAssContent,
   getSubtitleMetrics,
   wrapSubtitleText,
 } from '../shared/subtitleUtils';
@@ -65,6 +66,44 @@ describe('subtitleUtils Thai wrapping and readability validation', () => {
     expect(ass).toContain(`PlayResY: ${metrics.targetHeight}`);
     expect(ass).toContain('Style: Default,Tahoma,');
     expect(ass).toContain('\\N');
+  });
+
+  it('generates Karaoke word-by-word ASS tags and Text Overlay Lower Third ASS', () => {
+    const karaokeAss = generateAssContent(
+      [{ id: 'k1', startSec: 0, endSec: 2.5, text: 'ผ่อนคลายสบายตัวครับ' }],
+      '9:16',
+      '1080p',
+      24,
+      'Sarabun',
+      'tiktok-yellow',
+      'middle',
+      true
+    );
+    expect(karaokeAss).toContain('{\\k');
+    expect(karaokeAss).toContain(',5,'); // middle alignment
+
+    const toAss = generateTextOverlaysAssContent(
+      [
+        {
+          id: 'to1',
+          title: 'พท.ป. สมชาย แพทย์แผนไทย',
+          subtitle: 'FORM MASSAGE',
+          style: 'lower-third',
+          position: 'bottom-left',
+          fontScale: 1.1,
+          startSec: 1.0,
+          endSec: 4.5,
+          enabled: true,
+        },
+      ],
+      '9:16',
+      '1080p',
+      'Sarabun'
+    );
+    expect(toAss).toContain('Style: TO_lower-third,Sarabun');
+    expect(toAss).toContain('{\\an1\\fs');
+    expect(toAss).toContain('\\fad(220,220)');
+    expect(toAss).toContain('FORM MASSAGE');
   });
 });
 

@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImageOverlay } from '../../shared/types';
-import { FIT_MODE_THAI, PLATFORM_PRESETS } from '../../shared/labels';
+import { COLOR_FILTER_PRESETS, FIT_MODE_THAI, PLATFORM_PRESETS } from '../../shared/labels';
 import {
   analyzeSubtitleCue,
+  countVisualWidthUnits,
   getSubtitleMetrics,
+  splitSubtitleIntoKaraokeWords,
+  SUBTITLE_STYLE_PRESETS,
+  TEXT_OVERLAY_STYLES,
   wrapSubtitleText,
 } from '../../shared/subtitleUtils';
 import {
@@ -83,7 +87,11 @@ export const PreviewPlayer: React.FC = () => {
     subtitles,
     burnSubtitles,
     subtitleFontSize,
+    subtitleStyle,
+    subtitlePosition,
+    subtitleKaraoke,
     overlays,
+    textOverlays,
     voiceovers,
     bgm,
     fades,
@@ -541,7 +549,11 @@ export const PreviewPlayer: React.FC = () => {
         subtitles,
         burnSubtitles,
         subtitleFontSize,
+        subtitleStyle,
+        subtitlePosition,
+        subtitleKaraoke,
         overlays,
+        textOverlays,
         fades,
         intro,
         outro,
@@ -799,14 +811,37 @@ export const PreviewPlayer: React.FC = () => {
                     />
                   ))}
 
-                {activeClip.kind === 'image' ? (
-                  <img
-                    className={`preview-media fit-${fitMode}`}
-                    src={activeClip.mediaUrl}
-                    alt={activeClip.name}
-                    style={{ opacity: blendOpacity }}
-                  />
-                ) : (
+                {activeClip.kind === 'image' ? (() => {
+                  const segDur = pos?.activeSegment.outputDurationSec || activeClip.durationSec || 4;
+                  const segStart = pos?.activeSegment.timelineStartSec ?? 0;
+                  const p = Math.max(0, Math.min(1, (clipLocalPlayheadSec - segStart) / Math.max(0.1, segDur)));
+                  let motionTransform: string | undefined;
+                  if (activeClip.imageMotion === 'zoom-in') {
+                    motionTransform = `scale(${(1 + 0.12 * p).toFixed(4)})`;
+                  } else if (activeClip.imageMotion === 'zoom-out') {
+                    motionTransform = `scale(${(1.12 - 0.12 * p).toFixed(4)})`;
+                  } else if (activeClip.imageMotion === 'pan-right') {
+                    motionTransform = `scale(1.12) translateX(${(5 - 10 * p).toFixed(2)}%)`;
+                  } else if (activeClip.imageMotion === 'pan-left') {
+                    motionTransform = `scale(1.12) translateX(${(-5 + 10 * p).toFixed(2)}%)`;
+                  }
+                  const activeColorCss =
+                    COLOR_FILTER_PRESETS[activeClip.colorFilter ?? 'none']?.cssFilter;
+                  return (
+                    <img
+                      className={`preview-media fit-${fitMode}`}
+                      src={activeClip.mediaUrl}
+                      alt={activeClip.name}
+                      style={{
+                        opacity: blendOpacity,
+                        ...(motionTransform ? { transform: motionTransform } : {}),
+                        ...(activeColorCss && activeColorCss !== 'none'
+                          ? { filter: activeColorCss }
+                          : {}),
+                      }}
+                    />
+                  );
+                })() : (
                   <video
                     ref={videoRef}
                     key={activeClip.id}
@@ -814,7 +849,13 @@ export const PreviewPlayer: React.FC = () => {
                     src={activeClip.mediaUrl}
                     muted={Boolean(activeClip.muted) || previewMuted}
                     playsInline
-                    style={{ opacity: blendOpacity }}
+                    style={{
+                      opacity: blendOpacity,
+                      ...(COLOR_FILTER_PRESETS[activeClip.colorFilter ?? 'none']?.cssFilter &&
+                      COLOR_FILTER_PRESETS[activeClip.colorFilter ?? 'none']?.cssFilter !== 'none'
+                        ? { filter: COLOR_FILTER_PRESETS[activeClip.colorFilter ?? 'none'].cssFilter }
+                        : {}),
+                    }}
                   />
                 )}
 
@@ -830,33 +871,223 @@ export const PreviewPlayer: React.FC = () => {
                   ))}
 
                 {showSafeZone && (
-                  <div
-                    className="preview-safe-guide"
-                    aria-hidden="true"
-                    style={{
-                      insetInline: `${scaledMarginH}px`,
-                      insetBlockStart: `${Math.max(8, scaledMarginV * 0.45)}px`,
-                      insetBlockEnd: `${scaledMarginV}px`,
-                    }}
-                  />
+                  <>
+                    <div
+                      className="preview-safe-guide"
+                      aria-hidden="true"
+                      style={{
+                        insetInline: `${scaledMarginH}px`,
+                        insetBlockStart: `${Math.max(8, scaledMarginV * 0.45)}px`,
+                        insetBlockEnd: `${scaledMarginV}px`,
+                      }}
+                    />
+                    {aspect === '9:16' && (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            right: 0,
+                            bottom: '18%',
+                            width: '15%',
+                            height: '38%',
+                            background: 'rgba(239, 68, 68, 0.14)',
+                            borderLeft: '1px dashed rgba(248, 113, 113, 0.65)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            pointerEvents: 'none',
+                            zIndex: 6,
+                          }}
+                        >
+                          <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.75)', writingMode: 'vertical-rl' }}>
+                            ปุ่ม TikTok/Reels
+                          </span>
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: '16%',
+                            background: 'rgba(239, 68, 68, 0.14)',
+                            borderTop: '1px dashed rgba(248, 113, 113, 0.65)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            pointerEvents: 'none',
+                            zIndex: 6,
+                          }}
+                        >
+                          <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.75)' }}>
+                            โซนแคปชัน / ปุ่มด้านล่าง
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </>
                 )}
 
-                {!inPureIntro && !inPureOutro && activeCues.length > 0 && (
-                  <div
-                    className="preview-subtitle-overlay"
-                    style={{
-                      fontSize: `${scaledFontPx.toFixed(1)}px`,
-                      paddingInline: `${scaledMarginH.toFixed(1)}px`,
-                      insetBlockEnd: `${scaledMarginV.toFixed(1)}px`,
-                    }}
-                  >
-                    {activeCues
-                      .map((cue) =>
-                        wrapSubtitleText(cue.text, subMetrics.maxCharsPerLine).join('\n')
-                      )
-                      .join('\n')}
-                  </div>
-                )}
+                {!inPureIntro && !inPureOutro &&
+                  textOverlays
+                    .filter(
+                      (to) =>
+                        to.enabled &&
+                        to.title.trim().length > 0 &&
+                        to.startSec <= clipLocalPlayheadSec + 0.02 &&
+                        to.endSec >= clipLocalPlayheadSec - 0.02
+                    )
+                    .map((to) => {
+                      const st = TEXT_OVERLAY_STYLES[to.style] ?? TEXT_OVERLAY_STYLES['lower-third'];
+                      const shortSide = Math.min(subMetrics.targetWidth, subMetrics.targetHeight);
+                      const basePx = (34 * (shortSide / 720) * (to.fontScale || 1)) * scaleX;
+                      const subPx = basePx * 0.72;
+                      const posStyle: React.CSSProperties = {
+                        position: 'absolute',
+                        zIndex: 7,
+                        pointerEvents: 'none',
+                        maxWidth: '88%',
+                        padding: st.assBorderStyle === 3 ? '6px 12px' : '2px 4px',
+                        background: st.cssBg,
+                        borderLeft: to.style === 'lower-third' ? st.cssBorder : undefined,
+                        border: to.style !== 'lower-third' ? st.cssBorder : undefined,
+                        borderRadius: st.assBorderStyle === 3 ? '6px' : undefined,
+                        textAlign: to.position.endsWith('left')
+                          ? 'left'
+                          : to.position.endsWith('right')
+                            ? 'right'
+                            : 'center',
+                      };
+                      if (to.position.startsWith('top')) posStyle.top = `${Math.max(10, scaledMarginV * 0.8)}px`;
+                      else if (to.position === 'center') {
+                        posStyle.top = '50%';
+                        posStyle.left = '50%';
+                        posStyle.transform = 'translate(-50%, -50%)';
+                      } else {
+                        posStyle.bottom = `${Math.max(14, scaledMarginV * 1.15)}px`;
+                      }
+                      if (to.position.endsWith('left')) posStyle.left = `${scaledMarginH}px`;
+                      else if (to.position.endsWith('right')) posStyle.right = `${scaledMarginH}px`;
+                      else if (to.position !== 'center') {
+                        posStyle.left = '50%';
+                        posStyle.transform = 'translateX(-50%)';
+                      }
+                      return (
+                        <div key={to.id} style={posStyle}>
+                          <div
+                            style={{
+                              fontSize: `${Math.max(10, basePx).toFixed(1)}px`,
+                              fontWeight: 700,
+                              color: st.cssColor,
+                              lineHeight: 1.25,
+                              textShadow:
+                                st.assBorderStyle === 1
+                                  ? '0 2px 6px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px 1px 0 #000'
+                                  : '0 1px 2px rgba(0,0,0,0.5)',
+                            }}
+                          >
+                            {to.title}
+                          </div>
+                          {to.subtitle?.trim() && (
+                            <div
+                              style={{
+                                fontSize: `${Math.max(8, subPx).toFixed(1)}px`,
+                                color: st.cssSubColor,
+                                lineHeight: 1.3,
+                                marginTop: '2px',
+                              }}
+                            >
+                              {to.subtitle}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                {!inPureIntro && !inPureOutro && activeCues.length > 0 && (() => {
+                  const subDef = SUBTITLE_STYLE_PRESETS[subtitleStyle] ?? SUBTITLE_STYLE_PRESETS.classic;
+                  const posStyle: React.CSSProperties =
+                    subtitlePosition === 'top'
+                      ? { insetBlockStart: `${Math.max(10, scaledMarginV * 0.85).toFixed(1)}px`, insetBlockEnd: 'auto' }
+                      : subtitlePosition === 'middle'
+                        ? { top: '50%', bottom: 'auto', transform: 'translateY(-50%)' }
+                        : { insetBlockEnd: `${scaledMarginV.toFixed(1)}px` };
+                  const karaokeActiveColor =
+                    subtitleStyle === 'clinic-emerald' ? '#e5c479' : '#ffe526';
+                  return (
+                    <div
+                      className="preview-subtitle-overlay"
+                      style={{
+                        fontSize: `${scaledFontPx.toFixed(1)}px`,
+                        paddingInline: `${scaledMarginH.toFixed(1)}px`,
+                        ...posStyle,
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-block',
+                          color: subtitleKaraoke ? '#ffffff' : subDef.cssColor,
+                          background: subDef.cssBackground,
+                          textShadow: subDef.cssTextShadow,
+                          padding: subDef.cssPadding,
+                          borderRadius: subDef.cssBorderRadius,
+                        }}
+                      >
+                        {!subtitleKaraoke
+                          ? activeCues
+                              .map((cue) =>
+                                wrapSubtitleText(cue.text, subMetrics.maxCharsPerLine).join('\n')
+                              )
+                              .join('\n')
+                          : activeCues.map((cue, cueIdx) => {
+                              const lines = wrapSubtitleText(cue.text, subMetrics.maxCharsPerLine);
+                              const lineWords = lines.map((l) => splitSubtitleIntoKaraokeWords(l));
+                              const flat = lineWords.flat();
+                              const weights = flat.map((w) =>
+                                Math.max(0.5, countVisualWidthUnits(w))
+                              );
+                              const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+                              const cueDur = Math.max(0.1, cue.endSec - cue.startSec);
+                              const progress = Math.max(
+                                0,
+                                Math.min(1, (clipLocalPlayheadSec - cue.startSec) / cueDur)
+                              );
+                              let accum = 0;
+                              let wIdx = 0;
+                              return (
+                                <React.Fragment key={cue.id}>
+                                  {cueIdx > 0 && <br />}
+                                  {lineWords.map((words, lIdx) => (
+                                    <React.Fragment key={lIdx}>
+                                      {lIdx > 0 && <br />}
+                                      {words.map((word) => {
+                                        const startFrac = accum / totalW;
+                                        accum += weights[wIdx];
+                                        wIdx += 1;
+                                        const lit = progress >= startFrac;
+                                        return (
+                                          <span
+                                            key={wIdx}
+                                            style={{
+                                              color: lit ? karaokeActiveColor : '#ffffff',
+                                              transition: 'color 80ms linear',
+                                            }}
+                                          >
+                                            {word}
+                                          </span>
+                                        );
+                                      })}
+                                    </React.Fragment>
+                                  ))}
+                                </React.Fragment>
+                              );
+                            })}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {inIntroOverlayZone && introContentAlpha > 0.01 && (
                   <div

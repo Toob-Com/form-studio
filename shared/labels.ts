@@ -1,10 +1,57 @@
 import type {
   AspectPreset,
+  ColorFilterPreset,
   EncodePreset,
   FitMode,
   ResolutionTier,
   TransitionType,
 } from './types';
+
+export interface ColorFilterDefinition {
+  id: ColorFilterPreset;
+  label: string;
+  cssFilter: string;
+  ffmpegFilter: string;
+}
+
+export const COLOR_FILTER_PRESETS: Record<ColorFilterPreset, ColorFilterDefinition> = {
+  none: {
+    id: 'none',
+    label: 'ปกติ',
+    cssFilter: 'none',
+    ffmpegFilter: '',
+  },
+  'clean-clinic': {
+    id: 'clean-clinic',
+    label: '✨ สว่างใสคลินิก',
+    cssFilter: 'brightness(1.06) contrast(1.05) saturate(1.04)',
+    ffmpegFilter: 'eq=brightness=0.04:contrast=1.05:saturation=1.04',
+  },
+  'warm-spa': {
+    id: 'warm-spa',
+    label: '🌿 อบอุ่นสปา',
+    cssFilter: 'brightness(1.03) contrast(1.02) saturate(1.1) sepia(0.14)',
+    ffmpegFilter: 'eq=brightness=0.02:contrast=1.02:saturation=1.08,colorbalance=rs=0.05:gs=0.02:bs=-0.04',
+  },
+  cinema: {
+    id: 'cinema',
+    label: '🎬 ฟิล์มซินีมา',
+    cssFilter: 'contrast(1.14) saturate(0.88) brightness(0.97)',
+    ffmpegFilter: 'eq=brightness=-0.02:contrast=1.14:saturation=0.88,colorbalance=rs=0.02:bs=0.04',
+  },
+  vivid: {
+    id: 'vivid',
+    label: '🌈 สดใสโซเชียล',
+    cssFilter: 'contrast(1.08) saturate(1.28) brightness(1.03)',
+    ffmpegFilter: 'eq=brightness=0.02:contrast=1.08:saturation=1.28',
+  },
+  bw: {
+    id: 'bw',
+    label: '🖤 ขาวดำคลาสสิก',
+    cssFilter: 'grayscale(1) contrast(1.12)',
+    ffmpegFilter: 'hue=s=0,eq=contrast=1.12',
+  },
+};
 
 export const FIT_MODE_THAI: Record<FitMode, string> = {
   'pad-blur': 'พื้นหลังเบลอ (ไม่ตัดภาพ)',

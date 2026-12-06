@@ -36,8 +36,53 @@ export interface TimelineClip {
   speed?: number; // 0.25 - 4.0 (default 1.0)
   transitionIn?: TransitionType; // optional per-clip override entering this clip
   transitionDurationSec?: number; // optional per-clip transition duration override
+  imageMotion?: ImageMotionPreset; // Ken Burns zoom/pan motion for still images
+  colorFilter?: ColorFilterPreset; // per-clip color grading preset
+  voiceEnhance?: boolean; // 1-click FFmpeg speech denoise & clarity filter
   mediaUrl: string;
   captionNote?: string;
+}
+
+export type ImageMotionPreset = 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+
+export type ColorFilterPreset =
+  | 'none'
+  | 'clean-clinic'
+  | 'warm-spa'
+  | 'cinema'
+  | 'vivid'
+  | 'bw';
+
+export type SubtitleStylePreset =
+  | 'classic'
+  | 'box-dark'
+  | 'tiktok-yellow'
+  | 'clinic-emerald'
+  | 'minimal-shadow';
+
+export type SubtitlePosition = 'bottom' | 'middle' | 'top';
+
+export type TextOverlayStyle = 'lower-third' | 'promo-badge' | 'clinic-tag' | 'headline-center';
+
+export type TextOverlayPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'center'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export interface TextOverlay {
+  id: string;
+  title: string;
+  subtitle?: string;
+  style: TextOverlayStyle;
+  position: TextOverlayPosition;
+  fontScale: number; // 0.7 - 1.8 (default 1.0)
+  startSec: number;
+  endSec: number;
+  enabled: boolean;
 }
 
 export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
@@ -221,7 +266,11 @@ export interface ExportRequest {
   subtitles: SubtitleCue[];
   burnSubtitles: boolean;
   subtitleFontSize: number;
+  subtitleStyle?: SubtitleStylePreset;
+  subtitlePosition?: SubtitlePosition;
+  subtitleKaraoke?: boolean;
   overlays?: ImageOverlay[];
+  textOverlays?: TextOverlay[];
   voiceovers?: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;
@@ -255,7 +304,11 @@ export interface PreviewSnapshotRequest {
   subtitles: SubtitleCue[];
   burnSubtitles: boolean;
   subtitleFontSize: number;
+  subtitleStyle?: SubtitleStylePreset;
+  subtitlePosition?: SubtitlePosition;
+  subtitleKaraoke?: boolean;
   overlays?: ImageOverlay[];
+  textOverlays?: TextOverlay[];
   fades?: ProjectFadeOptions;
   intro?: IntroOptions | null;
   outro?: OutroOptions | null;
@@ -446,7 +499,11 @@ export interface SavedProjectData {
   transitionDurationSec: number;
   clips: TimelineClip[];
   subtitles: SubtitleCue[];
+  subtitleStyle?: SubtitleStylePreset;
+  subtitlePosition?: SubtitlePosition;
+  subtitleKaraoke?: boolean;
   overlays?: ImageOverlay[];
+  textOverlays?: TextOverlay[];
   voiceovers?: VoiceoverClip[];
   bgm: BgmOptions | null;
   fades?: ProjectFadeOptions;

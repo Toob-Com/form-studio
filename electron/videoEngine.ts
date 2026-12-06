@@ -6,11 +6,13 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import type {
   AspectPreset,
+  ColorFilterPreset,
   EncodePreset,
   ExportProgress,
   ExportRequest,
   ExportResult,
   FitMode,
+  ImageMotionPreset,
   ImageOverlay,
   MediaAsset,
   MediaOrientation,
@@ -20,8 +22,10 @@ import type {
   TimelineClip,
   TransitionType,
 } from '../shared/types';
+import { COLOR_FILTER_PRESETS } from '../shared/labels';
 import {
   generateAssContent,
+  generateTextOverlaysAssContent,
   getTargetDimensions,
 } from '../shared/subtitleUtils';
 import {
@@ -515,6 +519,36 @@ export function buildVideoFadeFilter(
   return parts.join(',');
 }
 
+function buildImageMotionFilter(
+  motion: ImageMotionPreset | undefined,
+  width: number,
+  height: number,
+  fps: number,
+  durationSec: number
+): string {
+  if (!motion || motion === 'none') return '';
+  const totalFrames = Math.max(2, Math.round(Math.max(0.2, durationSec) * fps));
+  const denom = Math.max(1, totalFrames - 1);
+  let expr = '';
+  switch (motion) {
+    case 'zoom-in':
+      expr = `z='1+0.12*on/${denom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`;
+      break;
+    case 'zoom-out':
+      expr = `z='1.12-0.12*on/${denom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`;
+      break;
+    case 'pan-right':
+      expr = `z='1.12':x='(iw-iw/zoom)*on/${denom}':y='ih/2-(ih/zoom/2)'`;
+      break;
+    case 'pan-left':
+      expr = `z='1.12':x='(iw-iw/zoom)*(1-on/${denom})':y='ih/2-(ih/zoom/2)'`;
+      break;
+    default:
+      return '';
+  }
+  return `,trim=end_frame=1,zoompan=${expr}:d=${totalFrames}:s=${width}x${height}:fps=${fps},setsar=1,settb=AVTB`;
+}
+
 function buildFitFilterSteps(
   inputLabel: string,
   outputLabel: string,
@@ -523,22 +557,34 @@ function buildFitFilterSteps(
   height: number,
   fps?: number,
   suffix = '0',
-  speed = 1
+  speed = 1,
+  imageMotion?: ImageMotionPreset,
+  imageDurationSec?: number,
+  colorFilter?: ColorFilterPreset
 ): string[] {
+  const motionClause =
+    typeof fps === 'number' && typeof imageDurationSec === 'number'
+      ? buildImageMotionFilter(imageMotion, width, height, fps, imageDurationSec)
+      : '';
   const ptsPrefix =
-    Math.abs(speed - 1) > 0.005 ? `,setpts=PTS/${speed.toFixed(4)}` : '';
-  const rateSuffix =
-    typeof fps === 'number' ? `${ptsPrefix},fps=${fps},settb=AVTB` : ptsPrefix;
+    !motionClause && Math.abs(speed - 1) > 0.005 ? `,setpts=PTS/${speed.toFixed(4)}` : '';
+  const rateSuffix = motionClause
+    ? motionClause
+    : typeof fps === 'number'
+      ? `${ptsPrefix},fps=${fps},settb=AVTB`
+      : ptsPrefix;
+  const colorDef = colorFilter ? COLOR_FILTER_PRESETS[colorFilter] : undefined;
+  const colorSuffix = colorDef?.ffmpegFilter ? `,${colorDef.ffmpegFilter}` : '';
   if (fitMode === 'crop') {
     return [
       `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=increase,` +
-        `crop=${width}:${height}:(iw-${width})/2:(ih-${height})/2,setsar=1${rateSuffix},format=yuv420p[${outputLabel}]`,
+        `crop=${width}:${height}:(iw-${width})/2:(ih-${height})/2,setsar=1${rateSuffix}${colorSuffix},format=yuv420p[${outputLabel}]`,
     ];
   }
   if (fitMode === 'contain') {
     return [
       `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1${rateSuffix},format=yuv420p[${outputLabel}]`,
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1${rateSuffix}${colorSuffix},format=yuv420p[${outputLabel}]`,
     ];
   }
   return [
@@ -546,7 +592,7 @@ function buildFitFilterSteps(
     `[bg${suffix}]scale=${width}:${height}:force_original_aspect_ratio=increase,` +
       `crop=${width}:${height},boxblur=20:2,setsar=1[bg_out${suffix}]`,
     `[fg${suffix}]scale=${width}:${height}:force_original_aspect_ratio=decrease,setsar=1[fg_out${suffix}]`,
-    `[bg_out${suffix}][fg_out${suffix}]overlay=(W-w)/2:(H-h)/2${rateSuffix},format=yuv420p[${outputLabel}]`,
+    `[bg_out${suffix}][fg_out${suffix}]overlay=(W-w)/2:(H-h)/2${rateSuffix}${colorSuffix},format=yuv420p[${outputLabel}]`,
   ];
 }
 
@@ -624,7 +670,8 @@ export function buildFfmpegArgs(
   request: ExportRequest,
   srtFilePath: string | null,
   outroAssFilePath: string | null = null,
-  introAssFilePath: string | null = null
+  introAssFilePath: string | null = null,
+  textOverlayAssFilePath: string | null = null
 ): { args: string[]; totalDurationSec: number; width: number; height: number } {
   if (request.clips.length === 0) {
     throw new Error('ไม่มีคลิปในไทม์ไลน์สำหรับการส่งออก');
@@ -822,12 +869,18 @@ export function buildFfmpegArgs(
         height,
         fps,
         String(idx),
-        effectiveSpeed
+        effectiveSpeed,
+        clip.kind === 'image' ? clip.imageMotion : undefined,
+        clip.kind === 'image' ? outDur : undefined,
+        clip.colorFilter
       )
     );
 
     if (clipsHaveAudio) {
       if (clip.hasAudio && !clip.muted) {
+        const enhancePart = clip.voiceEnhance
+          ? ',highpass=f=90,lowpass=f=12000,afftdn=nf=-25,acompressor=threshold=-20dB:ratio=3:attack=10:release=120'
+          : '';
         const atempo = buildAtempoChain(effectiveSpeed);
         const atempoPart = atempo ? `,${atempo}` : '';
         const clipVol = Math.max(
@@ -836,7 +889,7 @@ export function buildFfmpegArgs(
         );
         const volPart = Math.abs(clipVol - 1) > 0.01 ? `,volume=${clipVol.toFixed(2)}` : '';
         filters.push(
-          `[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo${atempoPart}${volPart},asetpts=PTS-STARTPTS[a${idx}]`
+          `[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo${enhancePart}${atempoPart}${volPart},asetpts=PTS-STARTPTS[a${idx}]`
         );
       } else {
         filters.push(
@@ -905,6 +958,13 @@ export function buildFfmpegArgs(
 
   // Optional Thai subtitle burn-in (.ass with PlayResX/PlayResY and Thai word wrapping)
   const fontsDirClause = resolveSubtitleFontsDirClause();
+  if (textOverlayAssFilePath) {
+    const escapedTextOv = escapeFilterPath(textOverlayAssFilePath);
+    filters.push(
+      `[${preSubLabel}]subtitles='${escapedTextOv}'${fontsDirClause}[vtextov]`
+    );
+    preSubLabel = 'vtextov';
+  }
   if (request.burnSubtitles && srtFilePath) {
     const escapedSub = escapeFilterPath(srtFilePath);
     if (srtFilePath.toLowerCase().endsWith('.ass')) {
@@ -1215,6 +1275,7 @@ export async function renderProjectVideo(
 
   let tempDir: string | null = null;
   let srtFilePath: string | null = null;
+  let textOverlayAssFilePath: string | null = null;
   let outroAssFilePath: string | null = null;
   let introAssFilePath: string | null = null;
 
@@ -1236,12 +1297,30 @@ export async function renderProjectVideo(
           request.aspect,
           request.resolution,
           request.subtitleFontSize,
-          resolveSubtitleFontName()
+          resolveSubtitleFontName(),
+          request.subtitleStyle ?? 'classic',
+          request.subtitlePosition ?? 'bottom',
+          Boolean(request.subtitleKaraoke)
         );
         const dir = await ensureTempDir();
         srtFilePath = path.join(dir, 'subtitles.ass');
         await fs.writeFile(srtFilePath, assText, 'utf8');
       }
+    }
+
+    const activeTextOverlays = (request.textOverlays ?? []).filter(
+      (t) => t.enabled && t.title.trim().length > 0 && t.endSec > t.startSec
+    );
+    if (activeTextOverlays.length > 0) {
+      const toAss = generateTextOverlaysAssContent(
+        activeTextOverlays,
+        request.aspect,
+        request.resolution,
+        resolveSubtitleFontName()
+      );
+      const dir = await ensureTempDir();
+      textOverlayAssFilePath = path.join(dir, 'text_overlays.ass');
+      await fs.writeFile(textOverlayAssFilePath, toAss, 'utf8');
     }
 
     if (request.intro?.enabled) {
@@ -1280,7 +1359,8 @@ export async function renderProjectVideo(
       request,
       srtFilePath,
       outroAssFilePath,
-      introAssFilePath
+      introAssFilePath,
+      textOverlayAssFilePath
     );
 
     await new Promise<void>((resolve, reject) => {
@@ -1892,7 +1972,11 @@ export async function renderPreviewSnapshot(
       width,
       height,
       undefined,
-      'snap'
+      'snap',
+      1,
+      undefined,
+      undefined,
+      activeClip.colorFilter
     );
 
     let preSubLabel = 'vbase';
@@ -1920,6 +2004,32 @@ export async function renderPreviewSnapshot(
       Boolean(request.intro) &&
       clipTimeSec <= bookendTiming.introDurationSec + 0.02;
 
+    const activeTextOverlays = (request.textOverlays ?? [])
+      .filter(
+        (t) =>
+          t.enabled &&
+          t.title.trim().length > 0 &&
+          t.startSec <= clipTimeSec + 0.02 &&
+          t.endSec >= clipTimeSec - 0.02
+      )
+      .map((t) => ({ ...t, startSec: 0, endSec: 5 }));
+
+    if (activeTextOverlays.length > 0) {
+      const toAssPath = path.join(tempDir, 'snap_text_ov.ass');
+      const toAssContent = generateTextOverlaysAssContent(
+        activeTextOverlays,
+        request.aspect,
+        previewTier,
+        resolveSubtitleFontName()
+      );
+      await fs.writeFile(toAssPath, toAssContent, 'utf8');
+      const fontsDirClause = resolveSubtitleFontsDirClause();
+      filters.push(
+        `[${preSubLabel}]subtitles='${escapeFilterPath(toAssPath)}'${fontsDirClause}[vtextov]`
+      );
+      preSubLabel = 'vtextov';
+    }
+
     if (activeCues.length > 0) {
       const assPath = path.join(tempDir, 'snap.ass');
       const assContent = generateAssContent(
@@ -1927,7 +2037,9 @@ export async function renderPreviewSnapshot(
         request.aspect,
         previewTier,
         request.subtitleFontSize,
-        resolveSubtitleFontName()
+        resolveSubtitleFontName(),
+        request.subtitleStyle ?? 'classic',
+        request.subtitlePosition ?? 'bottom'
       );
       await fs.writeFile(assPath, assContent, 'utf8');
       const fontsDirClause = resolveSubtitleFontsDirClause();

@@ -10,6 +10,12 @@ import { INTRO_BG_THEMES, INTRO_PRESETS } from '../../shared/introUtils';
 import { OUTRO_BG_THEMES, OUTRO_PRESETS } from '../../shared/outroUtils';
 import { useProject } from '../context/ProjectContext';
 import { previewAudioMixer } from '../services/previewAudioMixer';
+import {
+  deleteBrandTemplate,
+  loadBrandTemplates,
+  saveBrandTemplate,
+  type BrandTemplate,
+} from '../utils/brandTemplates';
 
 const INTRO_TEMPLATE_ORDER: Array<{ id: IntroTemplateId; icon: string }> = [
   { id: 'clinic-opening', icon: '🏥' },
@@ -51,6 +57,20 @@ export const OutroPanel: React.FC = () => {
     latestAiPlan,
     bgm,
     setBgm,
+    aspect,
+    setAspect,
+    fitMode,
+    setFitMode,
+    transition,
+    setTransition,
+    transitionDurationSec,
+    setTransitionDurationSec,
+    subtitleFontSize,
+    setSubtitleFontSize,
+    subtitleStyle,
+    setSubtitleStyle,
+    subtitlePosition,
+    setSubtitlePosition,
     fades,
     updateFades,
     intro,
@@ -78,8 +98,44 @@ export const OutroPanel: React.FC = () => {
 
   const [introLogoError, setIntroLogoError] = useState('');
   const [logoError, setLogoError] = useState('');
+  const [brandTemplates, setBrandTemplates] = useState<BrandTemplate[]>(() => loadBrandTemplates());
+  const [templateName, setTemplateName] = useState('');
   const introLogoInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSaveBrandTemplate = () => {
+    const cleanName = templateName.trim() || `${projectName || 'FORM Brand'} (${aspect})`;
+    const updated = saveBrandTemplate({
+      name: cleanName,
+      aspect,
+      fitMode,
+      transition,
+      transitionDurationSec,
+      subtitleFontSize,
+      subtitleStyle,
+      subtitlePosition,
+      fades,
+      intro,
+      outro,
+    });
+    setBrandTemplates(updated);
+    setTemplateName('');
+    setGlobalNotice(`บันทึกแม่แบบแบรนด์ "${cleanName}" แล้ว`);
+  };
+
+  const handleApplyBrandTemplate = (tpl: BrandTemplate) => {
+    setAspect(tpl.aspect);
+    setFitMode(tpl.fitMode);
+    setTransition(tpl.transition);
+    setTransitionDurationSec(tpl.transitionDurationSec);
+    setSubtitleFontSize(tpl.subtitleFontSize);
+    setSubtitleStyle(tpl.subtitleStyle);
+    setSubtitlePosition(tpl.subtitlePosition);
+    updateFades(tpl.fades);
+    updateIntro(tpl.intro);
+    updateOutro(tpl.outro);
+    setGlobalNotice(`ใช้แม่แบบแบรนด์ "${tpl.name}" (Intro / Outro / ซับไตเติล / สัดส่วน) เรียบร้อยแล้ว`);
+  };
 
   const imageAssets = assets.filter((a) => a.kind === 'image');
 
@@ -186,6 +242,53 @@ export const OutroPanel: React.FC = () => {
 
   return (
     <div className="inspector-section">
+      {/* Brand Kit / Reusable Project Templates */}
+      <div className="overlay-card">
+        <div className="panel-header">
+          <strong>🎨 แม่แบบแบรนด์ (Brand Kit)</strong>
+          <span className="muted-text" style={{ fontSize: '0.74rem' }}>
+            {brandTemplates.length} แม่แบบ
+          </span>
+        </div>
+        <div className="inline-row">
+          <input
+            type="text"
+            aria-label="ชื่อแม่แบบแบรนด์"
+            placeholder={`ชื่อแม่แบบ (เช่น FORM MASSAGE ${aspect})`}
+            value={templateName}
+            onChange={(e) => setTemplateName(e.target.value)}
+            style={{ flex: 1 }}
+          />
+          <button type="button" className="btn-sm btn-primary" onClick={handleSaveBrandTemplate}>
+            💾 บันทึกแม่แบบ
+          </button>
+        </div>
+        {brandTemplates.length > 0 && (
+          <div className="overlay-quick-chips" style={{ marginTop: '6px' }}>
+            {brandTemplates.map((tpl) => (
+              <div key={tpl.id} className="inline-row" style={{ gap: '2px' }}>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  title={`ใช้แม่แบบ "${tpl.name}" (สัดส่วน ${tpl.aspect}, Intro/Outro, สไตล์ซับ)`}
+                  onClick={() => handleApplyBrandTemplate(tpl)}
+                >
+                  ✨ {tpl.name}
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon btn-danger"
+                  title={`ลบแม่แบบ "${tpl.name}"`}
+                  onClick={() => setBrandTemplates(deleteBrandTemplate(tpl.id))}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Section 0: Opening Title / Intro */}
       <div className="overlay-card">
         <div className="panel-header">
