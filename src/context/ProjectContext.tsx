@@ -618,68 +618,6 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     (subtitleKaraoke: boolean) => commit((p) => ({ ...p, subtitleKaraoke })),
     [commit]
   );
-
-  const addTextOverlay = useCallback(
-    (overlay?: Partial<Omit<TextOverlay, 'id'>>) => {
-      const clipTime = Math.max(0, Number(toClipTime(playheadSec).toFixed(1)));
-      const maxDur = Math.max(4, clipsDurationSec || 10);
-      const startSec = overlay?.startSec ?? Math.min(clipTime, Math.max(0, maxDur - 1.5));
-      const endSec = overlay?.endSec ?? Math.min(maxDur, Number((startSec + 3.5).toFixed(1)));
-      const created: TextOverlay = {
-        id: makeId('textov'),
-        title: overlay?.title ?? 'พท.ป. ชื่อผู้เชี่ยวชาญ / หัวข้อเด่น',
-        subtitle: overlay?.subtitle ?? 'คลินิกการแพทย์แผนไทย FORM MASSAGE',
-        style: overlay?.style ?? 'lower-third',
-        position: overlay?.position ?? 'bottom-left',
-        fontScale: overlay?.fontScale ?? 1.0,
-        startSec: Math.max(0, Number(startSec.toFixed(2))),
-        endSec: Math.max(Number((startSec + 0.5).toFixed(2)), Number(endSec.toFixed(2))),
-        enabled: overlay?.enabled ?? true,
-      };
-      commit((p) => ({
-        ...p,
-        textOverlays: [...p.textOverlays, created].sort((a, b) => a.startSec - b.startSec),
-      }));
-      setGlobalNotice('เพิ่มป้ายข้อความกลางคลิปแล้ว ปรับข้อความและช่วงเวลาได้เลย');
-    },
-    [clipsDurationSec, commit, playheadSec, toClipTime]
-  );
-
-  const updateTextOverlay = useCallback(
-    (id: string, patch: Partial<TextOverlay>) => {
-      commit(
-        (p) => ({
-          ...p,
-          textOverlays: p.textOverlays.map((t) => {
-            if (t.id !== id) return t;
-            const merged = { ...t, ...patch };
-            merged.startSec = Math.max(0, Number((merged.startSec || 0).toFixed(2)));
-            merged.endSec = Math.max(
-              Number((merged.startSec + 0.3).toFixed(2)),
-              Number((merged.endSec || merged.startSec + 1).toFixed(2))
-            );
-            merged.fontScale = Math.max(
-              0.7,
-              Math.min(1.8, Number.isFinite(merged.fontScale) ? Number(merged.fontScale.toFixed(2)) : 1)
-            );
-            return merged;
-          }),
-        }),
-        { mergeKey: `textov-${id}` }
-      );
-    },
-    [commit]
-  );
-
-  const removeTextOverlay = useCallback(
-    (id: string) => {
-      commit((p) => ({
-        ...p,
-        textOverlays: p.textOverlays.filter((t) => t.id !== id),
-      }));
-    },
-    [commit]
-  );
   const setBgm: React.Dispatch<React.SetStateAction<BgmOptions | null>> = useCallback(
     (value) => {
       const isClearing = value === null;
@@ -1892,6 +1830,68 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   const toGlobalTime = useCallback(
     (clipSec: number) => toGlobalTimeHelper(clipSec, bookendTiming),
     [bookendTiming]
+  );
+
+  const addTextOverlay = useCallback(
+    (overlay?: Partial<Omit<TextOverlay, 'id'>>) => {
+      const clipTime = Math.max(0, Number(toClipTime(playheadSec).toFixed(1)));
+      const maxDur = Math.max(4, clipsDurationSec || 10);
+      const startSec = overlay?.startSec ?? Math.min(clipTime, Math.max(0, maxDur - 1.5));
+      const endSec = overlay?.endSec ?? Math.min(maxDur, Number((startSec + 3.5).toFixed(1)));
+      const created: TextOverlay = {
+        id: makeId('textov'),
+        title: overlay?.title ?? 'พท.ป. ชื่อผู้เชี่ยวชาญ / หัวข้อเด่น',
+        subtitle: overlay?.subtitle ?? 'คลินิกการแพทย์แผนไทย FORM MASSAGE',
+        style: overlay?.style ?? 'lower-third',
+        position: overlay?.position ?? 'bottom-left',
+        fontScale: overlay?.fontScale ?? 1.0,
+        startSec: Math.max(0, Number(startSec.toFixed(2))),
+        endSec: Math.max(Number((startSec + 0.5).toFixed(2)), Number(endSec.toFixed(2))),
+        enabled: overlay?.enabled ?? true,
+      };
+      commit((p) => ({
+        ...p,
+        textOverlays: [...(p.textOverlays ?? []), created].sort((a, b) => a.startSec - b.startSec),
+      }));
+      setGlobalNotice('เพิ่มป้ายข้อความกลางคลิปแล้ว ปรับข้อความและช่วงเวลาได้เลย');
+    },
+    [clipsDurationSec, commit, playheadSec, toClipTime]
+  );
+
+  const updateTextOverlay = useCallback(
+    (id: string, patch: Partial<TextOverlay>) => {
+      commit(
+        (p) => ({
+          ...p,
+          textOverlays: (p.textOverlays ?? []).map((t) => {
+            if (t.id !== id) return t;
+            const merged = { ...t, ...patch };
+            merged.startSec = Math.max(0, Number((merged.startSec || 0).toFixed(2)));
+            merged.endSec = Math.max(
+              Number((merged.startSec + 0.3).toFixed(2)),
+              Number((merged.endSec || merged.startSec + 1).toFixed(2))
+            );
+            merged.fontScale = Math.max(
+              0.7,
+              Math.min(1.8, Number.isFinite(merged.fontScale) ? Number(merged.fontScale.toFixed(2)) : 1)
+            );
+            return merged;
+          }),
+        }),
+        { mergeKey: `textov-${id}` }
+      );
+    },
+    [commit]
+  );
+
+  const removeTextOverlay = useCallback(
+    (id: string) => {
+      commit((p) => ({
+        ...p,
+        textOverlays: (p.textOverlays ?? []).filter((t) => t.id !== id),
+      }));
+    },
+    [commit]
   );
 
   useEffect(() => {
