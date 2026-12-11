@@ -1,5 +1,5 @@
 import type { AspectPreset, ResolutionTier } from './types';
-import { getTargetDimensions } from './subtitleUtils';
+import { getAssFontSizeMultiplier, getTargetDimensions } from './subtitleUtils';
 
 export type BookendPaletteId =
   | 'clinic-emerald'
@@ -132,6 +132,8 @@ export function buildBookendAssHeader(
 ): string[] {
   const { width, height } = layout;
   const safeFont = fontName.replace(/[,:\r\n]/g, '').trim() || 'Tahoma';
+  const assMult = getAssFontSizeMultiplier(safeFont);
+  const scaleFs = (px: number) => Math.round(px * assMult);
   const marginH = Math.round(width * 0.08);
 
   return [
@@ -144,15 +146,15 @@ export function buildBookendAssHeader(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Title,${safeFont},${layout.titleFontSize},&H00FFFFFF,&H000000FF,&H80000000,&H64000000,1,0,0,0,100,100,1,0,1,2,2,5,${marginH},${marginH},20,1`,
-    `Style: AccentTitle,${safeFont},${layout.titleFontSize},${theme.accentAss},&H000000FF,&H80000000,&H64000000,1,0,0,0,100,100,1,0,1,2,2,5,${marginH},${marginH},20,1`,
-    `Style: OverlayTitle,${safeFont},${Math.round(layout.titleFontSize * 0.96)},&H00FFFFFF,&H000000FF,&H45000000,&H78000000,1,0,0,0,100,100,0,0,3,16,0,5,${marginH},${marginH},20,1`,
-    `Style: Sub,${safeFont},${layout.subFontSize},${theme.subtitleAss},&H000000FF,&H70000000,&H50000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
-    `Style: OverlaySub,${safeFont},${Math.round(layout.subFontSize * 0.96)},&H00F8FAFC,&H000000FF,&H55000000,&H66000000,0,0,0,0,100,100,0,0,3,12,0,5,${marginH},${marginH},20,1`,
-    `Style: Badge,${safeFont},${layout.badgeFontSize},${theme.accentAss},&H000000FF,${theme.badgeBgAss},${theme.badgeBgAss},1,0,0,0,100,100,0,0,3,14,0,5,${marginH},${marginH},20,1`,
-    `Style: Contact,${safeFont},${layout.contactFontSize},${theme.contactAss},&H000000FF,&H60000000,&H40000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
-    `Style: CreditHead,${safeFont},${Math.round(layout.creditFontSize * 0.88)},${theme.accentAss},&H000000FF,&H70000000,&H40000000,1,0,0,0,100,100,1,0,1,1,1,5,${marginH},${marginH},20,1`,
-    `Style: CreditLine,${safeFont},${layout.creditFontSize},&H00FFFFFF,&H000000FF,&H70000000,&H40000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
+    `Style: Title,${safeFont},${scaleFs(layout.titleFontSize)},&H00FFFFFF,&H000000FF,&H80000000,&H64000000,1,0,0,0,100,100,1,0,1,2,2,5,${marginH},${marginH},20,1`,
+    `Style: AccentTitle,${safeFont},${scaleFs(layout.titleFontSize)},${theme.accentAss},&H000000FF,&H80000000,&H64000000,1,0,0,0,100,100,1,0,1,2,2,5,${marginH},${marginH},20,1`,
+    `Style: OverlayTitle,${safeFont},${scaleFs(layout.titleFontSize * 0.96)},&H00FFFFFF,&H000000FF,&H45000000,&H78000000,1,0,0,0,100,100,0,0,3,16,0,5,${marginH},${marginH},20,1`,
+    `Style: Sub,${safeFont},${scaleFs(layout.subFontSize)},${theme.subtitleAss},&H000000FF,&H70000000,&H50000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
+    `Style: OverlaySub,${safeFont},${scaleFs(layout.subFontSize * 0.96)},&H00F8FAFC,&H000000FF,&H55000000,&H66000000,0,0,0,0,100,100,0,0,3,12,0,5,${marginH},${marginH},20,1`,
+    `Style: Badge,${safeFont},${scaleFs(layout.badgeFontSize)},${theme.accentAss},&H000000FF,${theme.badgeBgAss},${theme.badgeBgAss},1,0,0,0,100,100,0,0,3,14,0,5,${marginH},${marginH},20,1`,
+    `Style: Contact,${safeFont},${scaleFs(layout.contactFontSize)},${theme.contactAss},&H000000FF,&H60000000,&H40000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
+    `Style: CreditHead,${safeFont},${scaleFs(layout.creditFontSize * 0.88)},${theme.accentAss},&H000000FF,&H70000000,&H40000000,1,0,0,0,100,100,1,0,1,1,1,5,${marginH},${marginH},20,1`,
+    `Style: CreditLine,${safeFont},${scaleFs(layout.creditFontSize)},&H00FFFFFF,&H000000FF,&H70000000,&H40000000,0,0,0,0,100,100,0,0,1,1,1,5,${marginH},${marginH},20,1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',

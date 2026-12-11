@@ -665,6 +665,7 @@
 
   /* ===== Center Pane: Program Monitor ===== */
   .nle-monitor-canvas {
+    position: relative;
     flex: 1 1 auto;
     min-block-size: 0;
     background-color: light-dark(#e9eef6, #080a0e);
@@ -682,9 +683,44 @@
   }
 
   .nle-monitor-alert {
-    margin-inline: 10px;
-    margin-block-start: 6px;
-    flex: 0 0 auto;
+    position: absolute;
+    inset-block-start: 8px;
+    inset-inline: 10px;
+    z-index: 20;
+    margin: 0;
+    padding: 5px 10px;
+    font-size: 0.74rem;
+    line-height: 1.35;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+  }
+
+  .nle-monitor-alert.is-interactive {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .nle-snapshot-badge {
+    position: absolute;
+    inset-block-end: 10px;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    z-index: 18;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.86);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #f8fafc;
+    font-size: 0.74rem;
+    white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   }
 
   .preview-frame {

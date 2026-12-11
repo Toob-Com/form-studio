@@ -66,6 +66,16 @@ describe('subtitleUtils Thai wrapping and readability validation', () => {
     expect(ass).toContain(`PlayResY: ${metrics.targetHeight}`);
     expect(ass).toContain('Style: Default,Tahoma,');
     expect(ass).toContain('\\N');
+
+    // Sarabun has OS/2 WinAscent+WinDescent = 1.853x UPM; libass Fontsize is calibrated up (~1.8x)
+    const sarabunAss = generateAssContent(
+      [{ id: 'c2', startSec: 0, endSec: 3, text: 'ทดสอบขนาดฟอนต์สารบรรณ' }],
+      '9:16',
+      '1080p',
+      24,
+      'Sarabun'
+    );
+    expect(sarabunAss).toContain(`Style: Default,Sarabun,${Math.round(metrics.pixelFontSize * 1.8)},`);
   });
 
   it('generates Karaoke word-by-word ASS tags and Text Overlay Lower Third ASS', () => {

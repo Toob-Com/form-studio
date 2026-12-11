@@ -2039,7 +2039,8 @@ export async function renderPreviewSnapshot(
         request.subtitleFontSize,
         resolveSubtitleFontName(),
         request.subtitleStyle ?? 'classic',
-        request.subtitlePosition ?? 'bottom'
+        request.subtitlePosition ?? 'bottom',
+        Boolean(request.subtitleKaraoke)
       );
       await fs.writeFile(assPath, assContent, 'utf8');
       const fontsDirClause = resolveSubtitleFontsDirClause();

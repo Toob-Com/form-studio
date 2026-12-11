@@ -256,7 +256,7 @@ export const SubtitleEditor: React.FC = () => {
               id="sub-font-size"
               type="number"
               min={14}
-              max={48}
+              max={64}
               value={subtitleFontSize}
               onChange={(e) => setSubtitleFontSize(Number(e.target.value) || 24)}
               style={{ inlineSize: '70px' }}

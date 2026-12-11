@@ -152,6 +152,21 @@ export function getTargetDimensions(
   return table[aspect][resolution];
 }
 
+/**
+ * libass (VSFilter-compatible) scales ASS Fontsize against OS/2 WinAscent + WinDescent
+ * rather than CSS's em-square (unitsPerEm). For Thai fonts with tall vowel/tone headroom
+ * (e.g. Sarabun-Bold: 1853/1000 = 1.853), passing raw CSS pixel size makes exported text
+ * render ~45% smaller than the HTML preview. This multiplier calibrates ASS output to match
+ * the HTML/CSS preview 1:1.
+ */
+export function getAssFontSizeMultiplier(fontName: string): number {
+  const f = fontName.trim().toLowerCase();
+  if (f.includes('sarabun')) return 1.8;
+  if (f.includes('noto')) return 1.6;
+  if (f.includes('tahoma')) return 1.35;
+  return 1.6;
+}
+
 export function getSubtitleMetrics(
   aspect: AspectPreset,
   resolution: ResolutionTier,
@@ -160,7 +175,7 @@ export function getSubtitleMetrics(
   const { width, height } = getTargetDimensions(aspect, resolution);
   const shortSide = Math.min(width, height);
   const scaleFactor = shortSide / 720;
-  const clampedSetting = Math.max(14, Math.min(48, fontSizeSetting || 24));
+  const clampedSetting = Math.max(14, Math.min(64, fontSizeSetting || 24));
   const pixelFontSize = Math.round(clampedSetting * 1.4 * scaleFactor);
 
   const marginH = Math.round(width * 0.065);
@@ -394,6 +409,7 @@ export function generateAssContent(
 
   const safeFont = fontName.replace(/[,:\r\n]/g, '').trim() || 'Tahoma';
   const styleDef = SUBTITLE_STYLE_PRESETS[stylePreset] ?? SUBTITLE_STYLE_PRESETS.classic;
+  const assFontSize = Math.round(metrics.pixelFontSize * getAssFontSizeMultiplier(safeFont));
   const outline = Math.max(2, Math.round(metrics.pixelFontSize * styleDef.assOutlineScale));
   const alignment = position === 'top' ? 8 : position === 'middle' ? 5 : 2;
   const marginV =
@@ -422,7 +438,7 @@ export function generateAssContent(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,${safeFont},${metrics.pixelFontSize},${primaryCol},${secondaryCol},${styleDef.assOutline},${styleDef.assBack},1,0,0,0,100,100,0,0,${styleDef.assBorderStyle},${outline},${styleDef.assShadow},${alignment},${metrics.marginH},${metrics.marginH},${marginV},1`,
+    `Style: Default,${safeFont},${assFontSize},${primaryCol},${secondaryCol},${styleDef.assOutline},${styleDef.assBack},1,0,0,0,100,100,0,0,${styleDef.assBorderStyle},${outline},${styleDef.assShadow},${alignment},${metrics.marginH},${metrics.marginH},${marginV},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -558,12 +574,13 @@ export function generateTextOverlaysAssContent(
   const shortSide = Math.min(width, height);
   const baseScale = shortSide / 720;
   const safeFont = fontName.replace(/[,:\r\n]/g, '').trim() || 'Tahoma';
+  const assMult = getAssFontSizeMultiplier(safeFont);
   const marginH = Math.round(width * 0.06);
   const marginV = Math.round(height * (aspect === '9:16' ? 0.14 : 0.08));
 
   const styleLines = (Object.keys(TEXT_OVERLAY_STYLES) as TextOverlayStyle[]).map((styleId) => {
     const def = TEXT_OVERLAY_STYLES[styleId];
-    const baseSize = Math.round(34 * baseScale);
+    const baseSize = Math.round(34 * baseScale * assMult);
     const outline = def.assBorderStyle === 3 ? Math.round(12 * baseScale) : Math.max(2, Math.round(3 * baseScale));
     const outlineCol = def.assBorderStyle === 3 ? def.assBack : '&H00000000';
     return `Style: TO_${styleId},${safeFont},${baseSize},${def.assPrimary},&H000000FF,${outlineCol},${def.assBack},1,0,0,0,100,100,0,0,${def.assBorderStyle},${outline},1,2,${marginH},${marginH},${marginV},1`;
@@ -595,8 +612,8 @@ export function generateTextOverlaysAssContent(
     const def = TEXT_OVERLAY_STYLES[ov.style] ?? TEXT_OVERLAY_STYLES['lower-third'];
     const align = mapTextOverlayAlignment(ov.position);
     const fontScale = Math.max(0.7, Math.min(1.8, Number(ov.fontScale) || 1));
-    const titleSize = Math.round(34 * baseScale * fontScale);
-    const subSize = Math.round(24 * baseScale * fontScale);
+    const titleSize = Math.round(34 * baseScale * fontScale * assMult);
+    const subSize = Math.round(24 * baseScale * fontScale * assMult);
     const pad = def.assBorderStyle === 3 ? '  ' : '';
     const titlePart = `${pad}${escapeAssText(ov.title.trim())}${pad}`;
     const subTrim = ov.subtitle?.trim() ?? '';

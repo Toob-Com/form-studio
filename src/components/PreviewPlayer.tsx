@@ -127,6 +127,11 @@ export const PreviewPlayer: React.FC = () => {
   const bgmAudioRef = useRef<HTMLAudioElement>(null);
   const voAudioRef = useRef<HTMLAudioElement>(null);
   const quickUploadRef = useRef<HTMLInputElement>(null);
+  const snapshotReqIdRef = useRef(0);
+  const snapshotTimeRef = useRef<number | null>(null);
+  const lastVideoSeekAtRef = useRef(0);
+  const lastBgmSeekAtRef = useRef(0);
+  const lastVoSeekAtRef = useRef(0);
   const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
     width: 191,
     height: 340,
@@ -200,21 +205,38 @@ export const PreviewPlayer: React.FC = () => {
   }, [aspect, clips.length]);
 
   useEffect(() => {
+    // Only clear snapshot when user scrubs away (> 0.05s from captured frame) or starts playing
+    if (!snapshotUrl) return;
+    if (
+      isPlaying ||
+      (snapshotTimeRef.current !== null && Math.abs(playheadSec - snapshotTimeRef.current) > 0.05)
+    ) {
+      snapshotTimeRef.current = null;
+      setSnapshotUrl(null);
+      setSnapshotInfo('');
+    }
+  }, [playheadSec, isPlaying, snapshotUrl]);
+
+  useEffect(() => {
+    snapshotTimeRef.current = null;
     setSnapshotUrl(null);
     setSnapshotInfo('');
     setSnapshotError('');
   }, [
-    playheadSec,
     aspect,
     resolution,
     fitMode,
     globalSpeed,
     transition,
     subtitleFontSize,
+    subtitleStyle,
+    subtitlePosition,
+    subtitleKaraoke,
     burnSubtitles,
     clips,
     subtitles,
     overlays,
+    textOverlays,
     fades,
     intro,
     outro,
@@ -228,14 +250,23 @@ export const PreviewPlayer: React.FC = () => {
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
-      setPlayheadSec((prev) => {
-        const next = prev + dt;
-        if (next >= totalDurationSec) {
-          setIsPlaying(false);
-          return totalDurationSec;
-        }
-        return Number(next.toFixed(3));
-      });
+      // Pause advancing playhead briefly while an active <video> element is buffering or seeking
+      // so the playhead does not race ahead and trigger a seek-cancel loop on web playback.
+      const activeVideo = videoRef.current;
+      const isVideoBuffering =
+        Boolean(activeVideo) &&
+        !activeVideo!.paused &&
+        (activeVideo!.seeking || activeVideo!.readyState < 2);
+      if (!isVideoBuffering) {
+        setPlayheadSec((prev) => {
+          const next = prev + dt;
+          if (next >= totalDurationSec) {
+            setIsPlaying(false);
+            return totalDurationSec;
+          }
+          return Number(next.toFixed(3));
+        });
+      }
       rafId = requestAnimationFrame(tick);
     };
 
@@ -276,7 +307,14 @@ export const PreviewPlayer: React.FC = () => {
     previewAudioMixer.setElementGain(video, targetClipGain);
 
     const targetTime = pos.sourceSeekSec;
-    if (Math.abs(video.currentTime - targetTime) > 0.28) {
+    const drift = Math.abs(video.currentTime - targetTime);
+    const nowMs = performance.now();
+    const canSeek = !video.seeking && video.readyState >= 1;
+    const shouldSeek = isPlaying
+      ? canSeek && drift > 0.75 && nowMs - lastVideoSeekAtRef.current > 600
+      : canSeek && drift > 0.08;
+    if (shouldSeek) {
+      lastVideoSeekAtRef.current = nowMs;
       try {
         video.currentTime = targetTime;
       } catch {
@@ -285,7 +323,7 @@ export const PreviewPlayer: React.FC = () => {
     }
 
     if (isPlaying) {
-      if (video.paused) {
+      if (video.paused && video.readyState >= 2) {
         void video.play().catch(() => {});
       }
     } else if (!video.paused) {
@@ -306,15 +344,17 @@ export const PreviewPlayer: React.FC = () => {
   useEffect(() => {
     const prevVideo = prevVideoRef.current;
     if (!prevVideo || !pos?.previousSegment || pos.previousSegment.clip.kind !== 'video') return;
+    if (prevVideo.seeking || prevVideo.readyState < 1) return;
     const seekSec = pos.previousSourceSeekSec ?? 0;
-    if (Math.abs(prevVideo.currentTime - seekSec) > 0.25) {
+    const threshold = isPlaying ? 0.5 : 0.1;
+    if (Math.abs(prevVideo.currentTime - seekSec) > threshold) {
       try {
         prevVideo.currentTime = seekSec;
       } catch {
         // Ignore seek before metadata ready
       }
     }
-  }, [pos]);
+  }, [pos, isPlaying]);
 
   // Synchronize BGM audio playback with timeline playhead
   useEffect(() => {
@@ -367,7 +407,14 @@ export const PreviewPlayer: React.FC = () => {
       : (bgm.duckSpeech && speechActive ? baseVol * 0.45 : baseVol) * fadeGain;
     previewAudioMixer.setElementGain(audio, Math.max(0, Math.min(1, effectiveVol)));
 
-    if (Math.abs(audio.currentTime - targetTime) > 0.3) {
+    const bgmDrift = Math.abs(audio.currentTime - targetTime);
+    const bgmNow = performance.now();
+    const bgmCanSeek = !audio.seeking && audio.readyState >= 1;
+    const bgmShouldSeek = isPlaying
+      ? bgmCanSeek && bgmDrift > 0.75 && bgmNow - lastBgmSeekAtRef.current > 600
+      : bgmCanSeek && bgmDrift > 0.15;
+    if (bgmShouldSeek) {
+      lastBgmSeekAtRef.current = bgmNow;
       try {
         audio.currentTime = targetTime;
       } catch {
@@ -433,7 +480,14 @@ export const PreviewPlayer: React.FC = () => {
       }
     }
 
-    if (Math.abs(voEl.currentTime - sourceAudioSec) > 0.25) {
+    const voDrift = Math.abs(voEl.currentTime - sourceAudioSec);
+    const voNow = performance.now();
+    const voCanSeek = !voEl.seeking && voEl.readyState >= 1;
+    const voShouldSeek = isPlaying
+      ? voCanSeek && voDrift > 0.6 && voNow - lastVoSeekAtRef.current > 500
+      : voCanSeek && voDrift > 0.15;
+    if (voShouldSeek) {
+      lastVoSeekAtRef.current = voNow;
       try {
         voEl.currentTime = sourceAudioSec;
       } catch {
@@ -494,7 +548,7 @@ export const PreviewPlayer: React.FC = () => {
 
   const scaleX = frameSize.width / subMetrics.targetWidth;
   const scaleY = frameSize.height / subMetrics.targetHeight;
-  const scaledFontPx = Math.max(9, subMetrics.pixelFontSize * scaleX);
+  const scaledFontPx = Math.max(6, subMetrics.pixelFontSize * scaleX);
   const scaledMarginH = Math.max(6, subMetrics.marginH * scaleX);
   const scaledMarginV = Math.max(8, subMetrics.marginV * scaleY);
 
@@ -534,6 +588,8 @@ export const PreviewPlayer: React.FC = () => {
 
   const handleRenderSnapshot = async () => {
     if (!hasBackend || clips.length === 0) return;
+    const reqId = ++snapshotReqIdRef.current;
+    const targetTimeSec = playheadSec;
     setIsPlaying(false);
     setSnapshotLoading(true);
     setSnapshotError('');
@@ -557,14 +613,19 @@ export const PreviewPlayer: React.FC = () => {
         fades,
         intro,
         outro,
-        timeSec: playheadSec,
+        timeSec: targetTimeSec,
       });
+      if (snapshotReqIdRef.current !== reqId) return;
+      snapshotTimeRef.current = targetTimeSec;
       setSnapshotUrl(snap.dataUrl);
-      setSnapshotInfo(`FFmpeg จริง ${snap.width}×${snap.height} @ ${playheadSec.toFixed(1)}s`);
+      setSnapshotInfo(`FFmpeg จริง ${snap.width}×${snap.height} @ ${targetTimeSec.toFixed(1)}s`);
     } catch (err) {
+      if (snapshotReqIdRef.current !== reqId) return;
       setSnapshotError((err as Error).message);
     } finally {
-      setSnapshotLoading(false);
+      if (snapshotReqIdRef.current === reqId) {
+        setSnapshotLoading(false);
+      }
     }
   };
 
@@ -740,28 +801,55 @@ export const PreviewPlayer: React.FC = () => {
           >
             ⊞ กรอบปลอดภัย
           </button>
-          {snapshotUrl && (
-            <button
-              type="button"
-              className="nle-tool-btn"
-              onClick={() => setSnapshotUrl(null)}
-            >
-              กลับโหมดวิดีโอ
-            </button>
-          )}
           <button
             type="button"
-            className="nle-tool-btn"
+            className={`nle-tool-btn${snapshotUrl ? ' is-active' : ''}`}
             disabled={snapshotLoading || !hasBackend || clips.length === 0}
-            onClick={() => void handleRenderSnapshot()}
+            onClick={() => {
+              if (snapshotUrl) {
+                snapshotTimeRef.current = null;
+                setSnapshotUrl(null);
+                setSnapshotInfo('');
+              } else {
+                void handleRenderSnapshot();
+              }
+            }}
             title="เรนเดอร์ 1 เฟรมจริงจาก FFmpeg เพื่อตรวจซับและกรอบภาพ"
           >
-            {snapshotLoading ? 'กำลังเรนเดอร์...' : '📸 ตรวจเฟรมจริง'}
+            {snapshotLoading
+              ? 'กำลังเรนเดอร์...'
+              : snapshotUrl
+                ? '✕ ปิดเฟรมจริง'
+                : '📸 ตรวจเฟรมจริง'}
           </button>
         </div>
       </div>
 
       <div className="nle-monitor-canvas">
+        {snapshotError && (
+          <div className="error-box nle-monitor-alert is-interactive" role="alert">
+            <span>{snapshotError}</span>
+            <button
+              type="button"
+              className="nle-tool-btn"
+              onClick={() => setSnapshotError('')}
+              aria-label="ปิดข้อความแจ้งเตือน"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        {!snapshotError && activeAnalyses.some((item) => item.analysis.status === 'warn') && (
+          <div className="error-box nle-monitor-alert" role="status">
+            <strong>คำเตือนซับ ณ {playheadSec.toFixed(1)}s:</strong>{' '}
+            {activeAnalyses.flatMap((item) => item.analysis.warnings).join(' • ')}
+          </div>
+        )}
+        {snapshotUrl && (
+          <div className="nle-snapshot-badge">
+            <span>{snapshotInfo || 'ภาพเฟรมจริงจาก FFmpeg'}</span>
+          </div>
+        )}
         {activeClip ? (
           <div ref={frameRef} className="preview-frame" data-aspect={aspect}>
             {snapshotUrl ? (
@@ -849,6 +937,19 @@ export const PreviewPlayer: React.FC = () => {
                     src={activeClip.mediaUrl}
                     muted={Boolean(activeClip.muted) || previewMuted}
                     playsInline
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      if (pos && pos.activeSegment.clip.id === activeClip.id) {
+                        try {
+                          el.currentTime = pos.sourceSeekSec;
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      if (isPlaying && !inPureIntro && !inPureOutro) {
+                        void el.play().catch(() => {});
+                      }
+                    }}
                     style={{
                       opacity: blendOpacity,
                       ...(COLOR_FILTER_PRESETS[activeClip.colorFilter ?? 'none']?.cssFilter &&
@@ -978,7 +1079,7 @@ export const PreviewPlayer: React.FC = () => {
                         <div key={to.id} style={posStyle}>
                           <div
                             style={{
-                              fontSize: `${Math.max(10, basePx).toFixed(1)}px`,
+                              fontSize: `${Math.max(6, basePx).toFixed(1)}px`,
                               fontWeight: 700,
                               color: st.cssColor,
                               lineHeight: 1.25,
@@ -1469,15 +1570,6 @@ export const PreviewPlayer: React.FC = () => {
           </div>
         )}
       </div>
-
-      {snapshotError && <div className="error-box nle-monitor-alert">{snapshotError}</div>}
-
-      {activeAnalyses.some((item) => item.analysis.status === 'warn') && (
-        <div className="error-box nle-monitor-alert" role="status">
-          <strong>คำเตือนซับ ณ {playheadSec.toFixed(1)}s:</strong>{' '}
-          {activeAnalyses.flatMap((item) => item.analysis.warnings).join(' • ')}
-        </div>
-      )}
 
       <div className="nle-transport-bar">
         <div className="nle-timecode-readout">
