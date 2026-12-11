@@ -31,7 +31,7 @@ Use this skill when extending, debugging, or automating video editing workflows 
 ## Google AI Integration (`electron/aiService.ts`)
 
 - SDK: `@google/genai` (`GoogleGenAI` + `client.interactions.create`). Never use `@google/generative-ai` or deprecated `gemini-1.5-*` / `gemini-2.*` models.
-- Planning & Multimodal Vision: `gemini-4-hydrogen` (default), `gemini-4-argon`, or `gemini-3.5-flash-lite` with `response_format` JSON Schema.
+- Planning & Multimodal Vision: `gemini-4-hydrogen` (default), `gemini-4-carbon`, or `gemini-3.5-flash-lite` with `response_format` JSON Schema.
 - Thai Speech-to-Text: `gemini-3.5-transcribe` paired with `gemini-4-hydrogen` structured timing cues.
 
 ## Verification Checklist

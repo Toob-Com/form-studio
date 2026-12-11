@@ -130,7 +130,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose })
                   onChange={(e) => setDefaultModel(e.target.value as GeminiModelId)}
                 >
                   <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (แนะนำ: สมดุล เร็ว ฉลาด)</option>
-                  <option value="gemini-4-argon">Gemini 4 Argon (วิเคราะห์เชิงลึก)</option>
+                  <option value="gemini-4-carbon">Gemini 4 Carbon (วิเคราะห์เชิงลึก)</option>
                   <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (ประหยัด เร็วมาก)</option>
                 </select>
               </div>

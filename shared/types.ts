@@ -317,7 +317,7 @@ export interface PreviewSnapshotRequest {
 
 export type GeminiModelId =
   | 'gemini-4-hydrogen'
-  | 'gemini-4-argon'
+  | 'gemini-4-carbon'
   | 'gemini-3.5-flash-lite';
 
 export type EditingSkillId =

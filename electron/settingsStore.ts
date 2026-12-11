@@ -10,7 +10,7 @@ interface StoredSettings {
 
 const VALID_MODELS = new Set<GeminiModelId>([
   'gemini-4-hydrogen',
-  'gemini-4-argon',
+  'gemini-4-carbon',
   'gemini-3.5-flash-lite',
 ]);
 
@@ -56,9 +56,13 @@ export class SettingsStore {
   async getPublicSettings(): Promise<AiSettings> {
     const stored = await this.readStored();
     const resolved = await this.resolveApiKey();
+    const rawModel = stored.defaultModel as string | undefined;
+    const migratedModel = (rawModel === 'gemini-4-argon' ? 'gemini-4-carbon' : rawModel) as
+      | GeminiModelId
+      | undefined;
     const defaultModel =
-      stored.defaultModel && VALID_MODELS.has(stored.defaultModel)
-        ? stored.defaultModel
+      migratedModel && VALID_MODELS.has(migratedModel)
+        ? migratedModel
         : 'gemini-4-hydrogen';
 
     return {

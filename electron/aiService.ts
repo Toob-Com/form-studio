@@ -308,12 +308,14 @@ export class AiService {
       model: GeminiModelId
     ) => Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming
   ): Promise<GoogleGenAIInteraction> {
+    const normalizedPrimary: GeminiModelId =
+      (primaryModel as string) === 'gemini-4-argon' ? 'gemini-4-carbon' : primaryModel;
     const candidates: GeminiModelId[] =
-      primaryModel === 'gemini-4-hydrogen'
-        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-argon']
-        : primaryModel === 'gemini-4-argon'
-          ? ['gemini-4-argon', 'gemini-3.5-flash-lite']
-          : [primaryModel, 'gemini-4-hydrogen'];
+      normalizedPrimary === 'gemini-4-hydrogen'
+        ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-carbon']
+        : normalizedPrimary === 'gemini-4-carbon'
+          ? ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+          : [normalizedPrimary, 'gemini-4-hydrogen'];
 
     let lastError: unknown;
     for (let i = 0; i < candidates.length; i++) {
@@ -327,6 +329,10 @@ export class AiService {
         } catch (err) {
           lastError = err;
           const msg = (err as Error)?.message ?? String(err);
+          const isModelUnavailable = /\b(404|not found|no longer available)\b/i.test(msg);
+          if (isModelUnavailable) {
+            break;
+          }
           const isTransient = /\b(429|503|504|unavailable|high demand|overloaded)\b/i.test(msg);
           if (!isTransient) {
             throw err;
